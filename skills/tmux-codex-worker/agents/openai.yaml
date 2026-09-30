@@ -1,0 +1,4 @@
+interface:
+  display_name: "tmux-codex worker"
+  short_description: "Take one task from a Claude lead over tmux"
+  default_prompt: "Use $tmux-codex-worker."

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "tmux-codex",
+  "description": "Claude as lead, Codex CLI workers in tmux.",
+  "owner": { "name": "ds1sqe" },
+  "plugins": [
+    {
+      "name": "tmux-codex",
+      "description": "Lead/worker protocol for Codex CLI workers in tmux, with lane, message, wake and watch scripts.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}

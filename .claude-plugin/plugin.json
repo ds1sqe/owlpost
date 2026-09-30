@@ -1,0 +1,9 @@
+{
+  "name": "tmux-codex",
+  "version": "0.1.0",
+  "description": "Claude leads Codex CLI workers in tmux: plan, dispatch, answer, audit, merge. File-based messages, tmux wake-ups.",
+  "author": { "name": "ds1sqe" },
+  "license": "MIT",
+  "keywords": ["codex", "tmux", "multi-agent", "orchestration", "worktree"],
+  "skills": "./skills/"
+}
