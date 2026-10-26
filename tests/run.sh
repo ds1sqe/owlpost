@@ -84,7 +84,7 @@ check "monitor agent with live watch exits 0" 'wake lead >/dev/null'
 # codex.fail exists; notify-send is a stub so tests raise no desktop popups.
 export TCX_ROOT=$TCX_ROOT/super; mkdir -p "$TCX_ROOT/bin"; log=$TCX_ROOT/codex.log
 printf '#!/usr/bin/env bash\n[ -e %q ] && exit 1\necho "$*" >> %q\n' "$TCX_ROOT/codex.fail" "$log" > "$TCX_ROOT/bin/codex"
-printf '#!/bin/sh\n' > "$TCX_ROOT/bin/notify-send"; chmod +x "$TCX_ROOT/bin/"*
+printf '#!/bin/sh\necho "$*" >> %q\n' "$TCX_ROOT/notified" > "$TCX_ROOT/bin/notify-send"; chmod +x "$TCX_ROOT/bin/"*
 super() { PATH=$TCX_ROOT/bin:$PATH TCX_SUPER_TICK=1 TCX_SUSPECT=2 TCX_UNREACHABLE=4 TCX_REWAKE=1 TCX_JITTER=0 timeout "$1" bash "$S/tcx-super.sh"; }
 sess=tcxtest-$$
 trap 'rm -rf "${TCX_ROOT%/super}"; for x in a b c; do tmux kill-session -t "=$sess$x" 2>/dev/null; done' EXIT
@@ -104,8 +104,8 @@ m3=$(send boss w3 note <<<"n3"); send boss w4 note <<<"n4" >/dev/null; send boss
 sp=$( (super 40 > "$TCX_ROOT/super.out" 2>&1 & echo $!) )
 sleep 1; second=$(super 2)
 for _ in $(seq 60); do
-  grep -q "w5: unreachable" "$TCX_ROOT/super.log" 2>/dev/null && grep -q "alert w4: " "$TCX_ROOT/super.log" &&
-    grep -q "alert w6: unread" "$TCX_ROOT/super.log" && grep -q "typed marker" "$TCX_ROOT/super.log" && break
+  grep -q "w5: unreachable" "$TCX_ROOT/super.log" 2>/dev/null && grep -q "note to boss: w4: " "$TCX_ROOT/super.log" &&
+    grep -q "alert w6: has unread" "$TCX_ROOT/super.log" && grep -q "typed marker" "$TCX_ROOT/super.log" && break
   sleep 0.5
 done
 bash "$S/tcx-super.sh" stop >/dev/null; while kill -0 "$sp" 2>/dev/null; do sleep 0.5; done
@@ -113,12 +113,14 @@ slog=$(cat "$TCX_ROOT/super.log")
 check "second supervisor exits at once" 'grep -q "already runs" <<<"$second"'
 check "failed wake is logged" 'grep -q "wake w3 failed" <<<"$slog"'
 check "marker typed into the empty tcx pane" 'tmux capture-pane -p -t "=${sess}a:" | grep -qF "\\TCX{1:tcx:0a0b0c0d:$m3}XCT/"'
-check "pane with a draft gets an alert" 'grep -q "alert w4: .*input box is not empty" <<<"$slog"'
+check "pane with a draft: its lead gets a note" 'grep -q "note to boss: w4: .*input box is not empty" <<<"$slog"'
 check "and no keys" '! tmux capture-pane -p -t "=${sess}b:" | grep -q TCX'
 # A slow tick may pass both thresholds at once, so suspect can be skipped.
 check "dead pane ends unreachable" 'grep -q "note to boss: w5: unreachable" <<<"$slog"'
 check "the lead gets those notes from tcx" '[ "$(grep -l "^from: tcx" "$TCX_ROOT"/agents/boss/inbox/*.md | xargs grep -l "w5: unreachable" | wc -l)" -eq 1 ]'
-check "claude agent with stale watch gets an alert, no keys" 'grep -q "alert w6: unread mail and no working wake" <<<"$slog"'
+check "lead-less agent with stale watch gets an alert, no keys" 'grep -q "alert w6: has unread mail and no wake reaches it" <<<"$slog"'
+check "one report per stuck message" '[ "$(grep -c "w4: has unread" <<<"$slog")" -eq 1 ]'
+check "no desktop notification by default" '[ ! -e "$TCX_ROOT/notified" ]'
 
 # Path keys are stored absolute, whatever cwd set them.
 (cd "$TCX_ROOT" && A add wrel codex_home=.codex-home/ cwd=wt)

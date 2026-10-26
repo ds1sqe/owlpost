@@ -14,8 +14,10 @@
 #     600 s plus jitter. After two unanswered wakes, one failed wake, or
 #     when unreachable: fallback.
 #   - fallback: a Codex agent in a tcx-owned pane with an empty input box
-#     gets \TCX{1:tcx:<epoch>:<uuid>}XCT/ typed; anyone else gets an alert
-#     (tmux display-message, notify-send), never keys.
+#     gets \TCX{1:tcx:<epoch>:<uuid>}XCT/ typed; otherwise one note per
+#     stuck message goes to its lead, or an alert (tmux display-message on
+#     that agent's own session; notify-send with TCX_NOTIFY=1) when it has
+#     no lead. Never keys.
 #   Events print to stdout and append to $TCX_ROOT/super.log.
 #   Env (seconds): TCX_SUPER_TICK 10, TCX_SUSPECT 30, TCX_UNREACHABLE 120,
 #   TCX_REWAKE 60, TCX_JITTER 10, TCX_SUPER_IDLE 300.
@@ -34,7 +36,7 @@ trap 'rm -f "$root/super.pid"' EXIT
 tick=${TCX_SUPER_TICK:-10} suspect=${TCX_SUSPECT:-30} unreach=${TCX_UNREACHABLE:-120}
 rewake=${TCX_REWAKE:-60} jitter=${TCX_JITTER:-10} idle=${TCX_SUPER_IDLE:-300}
 idle_since=$(date +%s)
-declare -A failsince attempts nextwake lastwake
+declare -A failsince attempts nextwake lastwake reported
 
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$root/super.log"; }
 get() { bash "$S/tcx-agent.sh" get "$1" "$2" 2>/dev/null; }
@@ -50,11 +52,18 @@ alive() {
   esac
 }
 
+# Shown only on terminals viewing the agent's own session; a bare
+# display-message lands on whatever terminal was used last. Desktop
+# notifications only with TCX_NOTIFY=1.
 alert() {
-  local n=$1 msg="tcx: $1: $2" pane
+  local n=$1 msg="tcx: $1: $2" pane sess c
   pane=$(get "$n" pane)
-  [ -n "$pane" ] && tmux display-message -d 15000 -t "$pane" "$msg" 2>/dev/null
-  command -v notify-send >/dev/null && notify-send tcx "$msg" 2>/dev/null
+  if [ -n "$pane" ] && sess=$(tmux display -p -t "$pane" '#{session_name}' 2>/dev/null); then
+    for c in $(tmux list-clients -t "=$sess" -F '#{client_name}' 2>/dev/null); do
+      tmux display-message -c "$c" -d 15000 "$msg" 2>/dev/null
+    done
+  fi
+  [ "${TCX_NOTIFY:-0}" = 1 ] && command -v notify-send >/dev/null && notify-send tcx "$msg" 2>/dev/null
   log "alert $n: $2"
 }
 
@@ -71,6 +80,14 @@ tell() {
   fi
 }
 
+# One report per stuck message, not one per retry.
+trouble() {
+  local n=$1 id=$2 msg=$3
+  [ "${reported[$n]:-}" = "$id" ] && return
+  reported[$n]=$id
+  tell "$n" "$msg"
+}
+
 oldest_unread() {   # prints "<mtime> <id>" of the oldest unread message
   local a=$root/agents/$1 f n id
   for f in "$a"/inbox/*.md; do
@@ -84,13 +101,13 @@ fallback() {
   local n=$1 id=$2 pane epoch p
   pane=$(get "$n" pane) epoch=$(get "$n" epoch)
   if [ "$(get "$n" kind)" != codex ] || [ "$(get "$n" owner)" != tcx ] || [ -z "$pane" ] || [ -z "$epoch" ]; then
-    alert "$n" "unread mail and no working wake; read the inbox by hand"; return
+    trouble "$n" "$id" "has unread mail and no wake reaches it; look at its pane"; return
   fi
   p=$(pane_text "$pane")
   # shortcut: the empty box is recognized by Codex's placeholder text;
   # recheck it when Codex changes its input box.
   if ! grep -q '^› Ask Codex' <<<"$p"; then
-    alert "$n" "unread mail, wake failed, and its input box is not empty"; return
+    trouble "$n" "$id" "has unread mail, its wake failed, and its input box is not empty"; return
   fi
   tmux send-keys -t "=$pane:" -l "\\TCX{1:tcx:$epoch:$id}XCT/"
   sleep 1   # a Tab or Enter sent right after typing is lost
@@ -123,7 +140,11 @@ while true; do
       [ "$down" -ge "$suspect" ] && new=suspect
       [ "$down" -ge "$unreach" ] && new=unreachable
       if [ "$new" != "$h" ]; then
-        bash "$S/tcx-agent.sh" set "$n" health="$new"; tell "$n" "$new (no liveness for ${down}s)"; h=$new
+        bash "$S/tcx-agent.sh" set "$n" health="$new"; h=$new
+        # A Monitor re-arm gap looks like suspect; bother a lead-less agent's
+        # human only when it is unreachable.
+        if [ "$new" = suspect ] && [ -z "$(get "$n" lead)" ]; then log "$n: suspect (no liveness for ${down}s)"
+        else tell "$n" "$new (no liveness for ${down}s)"; fi
       fi
     fi
 
