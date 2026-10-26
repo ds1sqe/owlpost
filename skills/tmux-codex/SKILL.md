@@ -6,10 +6,10 @@ description: Lead and manager side of tmux-codex, for a Claude or a Codex lead. 
 # tmux-codex (lead)
 
 Every participant is an **agent** with a name and an inbox. **Files are
-the messages; a wake-up only says the inbox has unread mail.** Codex is
-woken with `codex queue` (no typing); Claude is woken by its own Monitor
-watch. tmux typing is only an emergency fallback, never into a pane a
-human types in. The wire format is
+the messages; a wake-up only says the inbox has unread mail.** A Codex
+worker is woken by a marked line typed into its own tcx-owned pane, only
+when its input box is empty; a Codex lead by `codex queue`; Claude by its
+own Monitor watch. tcx never types into a pane a human types in. The wire format is
 [references/protocol.md](references/protocol.md); the worker side is the
 `tmux-codex-worker` skill.
 

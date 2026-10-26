@@ -4,7 +4,7 @@
 #        tcx-agent.sh set <name> key=value ...
 #        tcx-agent.sh get <name> <key>
 #        tcx-agent.sh thread <cwd> [since-epoch]   newest Codex thread for cwd
-#   Keys tcx uses: kind (claude|codex), wake (codex-queue|monitor), state,
+#   Keys tcx uses: kind (claude|codex), wake (tmux|codex-queue|monitor), state,
 #   owner (tcx|human), pane, cwd, task, lead, codex_home, thread, epoch,
 #   proven. TCX_ROOT defaults to ~/.local/state/tcx.
 set -euo pipefail

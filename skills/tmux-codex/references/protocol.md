@@ -74,17 +74,19 @@ while a wake is pending and younger than the backoff, a new message does
 not wake again. Event text names sender, kind and id for the human; the
 file wins if they differ.
 
-Transports, in order:
+Transports, by recipient:
 
-| recipient | primary | emergency fallback |
+| recipient | wake | when it cannot get through |
 |---|---|---|
-| Codex | `CODEX_HOME=<home> codex queue --thread <uuid> --message <wake>` | typed into its tmux pane, only if the pane is tcx-owned and its input box is empty |
-| Claude | Monitor running `tcx-watch.sh <self>` | alert only (`tmux display-message`, `notify-send`); never typed |
+| Codex worker (tcx-owned pane) | the marker below, typed into its pane only when its input box is empty (Tab while busy) | note to its lead |
+| Codex lead (human pane) | `CODEX_HOME=<home> codex queue --thread <uuid> --message <wake>` | alert on its own terminal; never typed |
+| Claude | Monitor running `tcx-watch.sh <self>` | note to its lead, or an alert if it has none; never typed |
 
-The fallback is used only when the supervisor marks every other
-transport unreachable and the registry records a tmux pane. A pane is
-`owner: tcx` (started by `tcx-lane.sh`, no human typing) or
-`owner: human`; tcx never types into a human pane.
+A pane is `owner: tcx` (started by `tcx-lane.sh`, no human typing) or
+`owner: human`; tcx never types into a human pane. Codex workers are not
+woken with `codex queue`: the shared Codex server keeps a stopped lane's
+thread loaded and would run the wake there, a second worker on the same
+inbox.
 
 A typed wake is wrapped in a marker:
 

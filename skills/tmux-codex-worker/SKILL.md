@@ -31,7 +31,7 @@ The wire format is [references/protocol.md](references/protocol.md).
    TCX_ROOT=<TCX_ROOT> bash <TCX_BIN>/tcx-msg.sh <AGENT> <LEAD> hello-ack --re <HELLO> --task <TASK> <<EOF
    epoch: $epoch
    kind: codex
-   transports: codex-queue
+   transports: tmux
    EOF
    TCX_ROOT=<TCX_ROOT> bash <TCX_BIN>/tcx-wake.sh <LEAD>
    ```
@@ -40,8 +40,8 @@ The wire format is [references/protocol.md](references/protocol.md).
    proves your wake-up by sending a note; that wake starts the work.
 
 ## Messages
-Every message is a file; a `TCX: inbox …` line (Codex) or a Monitor event
-(Claude) only says your inbox has unread mail. On every wake-up, at each
+Every message is a file; a typed `\TCX{1:…}XCT/` line (Codex) or a
+Monitor event (Claude) only says your inbox has unread mail. On every wake-up, at each
 phase change and before you finish, read the whole inbox with
 `tcx-inbox.sh <AGENT>`. A wake-up never needs a reply.
 

@@ -80,6 +80,33 @@ check "monitor agent with stale watch exits 3" 'send w1 lead note <<<"x" >/dev/n
 touch "$TCX_ROOT/agents/lead/watch"
 check "monitor agent with live watch exits 0" 'wake lead >/dev/null'
 
+# tmux wake: the marker only into an empty box of a tcx-owned pane, once.
+wk=tcxwk-$$
+for x in a b; do tmux kill-session -t "=$wk$x" 2>/dev/null; done
+tmux new-session -d -s "${wk}a" -x 120 -y 10 "bash -c 'echo \"› Ask Codex to do anything\"; exec cat'"
+tmux new-session -d -s "${wk}b" -x 120 -y 10 "bash -c 'echo \"› human draft 0.5.5 is match with\"; exec cat'"
+A add w8 kind=codex wake=tmux owner=tcx pane="${wk}a" epoch=0c0d0e0f
+A add w9 kind=codex wake=tmux owner=tcx pane="${wk}b" epoch=0c0d0e0f
+A add w10 kind=codex wake=tmux owner=human pane="${wk}a" epoch=0c0d0e0f
+m8=$(send lead w8 note <<<"n8"); wake w8 >/dev/null
+check "tmux wake types the marker" 'tmux capture-pane -p -t "=${wk}a:" | grep -qF "\\TCX{1:tcx:0c0d0e0f:$m8}XCT/"'
+before=$(tmux capture-pane -p -t "=${wk}a:" | grep -c "TCX{1:tcx")
+send lead w8 note <<<"n9" >/dev/null; wake w8 >/dev/null
+check "a pending tmux wake is not typed again" '[ "$(tmux capture-pane -p -t "=${wk}a:" | grep -c "TCX{1:tcx")" -eq "$before" ]'
+send lead w9 note <<<"n10" >/dev/null; wake w9 >/dev/null 2>&1; rc=$?
+check "box with a draft: no keys, exit 3" '[ $rc -eq 3 ] && ! tmux capture-pane -p -t "=${wk}b:" | grep -q TCX'
+send lead w10 note <<<"n11" >/dev/null; wake w10 >/dev/null 2>&1; rc=$?
+check "human-owned pane: no keys, exit 3" '[ $rc -eq 3 ] && [ "$(tmux capture-pane -p -t "=${wk}a:" | grep -c "TCX{1:tcx")" -eq "$before" ]'
+tmux new-session -d -s "${wk}c" -x 120 -y 12 "bash -c 'printf \"%s\\n\" \"• Working (5s • esc to interrupt)\" \"  ↳ \\\\TCX{1:tcx:0c0d0e0f:x}XCT/\" \"› Ask Codex to do anything\"; exec cat'"
+A add w11 kind=codex wake=tmux owner=tcx pane="${wk}c" epoch=0c0d0e0f
+send lead w11 note <<<"n12" >/dev/null; out=$(wake w11)
+check "busy pane with a queued marker gets no second one" 'grep -q "already queued" <<<"$out" && [ "$(tmux capture-pane -p -t "=${wk}c:" | grep -c "TCX{")" -eq 1 ]'
+tmux new-session -d -s "${wk}d" -x 120 -y 12 "bash -c 'printf \"%s\\n\" \"  ↳ \\\\TCX{1:tcx:0c0d0e0f:x}XCT/\" \"    shift+← edit last queued message\" \"› Ask Codex to do anything\"; exec cat'"
+A add w12 kind=codex wake=tmux owner=tcx pane="${wk}d" epoch=0c0d0e0f
+m12=$(send lead w12 note <<<"n13"); wake w12 >/dev/null
+check "idle pane with a stuck queued marker gets a fresh one" 'tmux capture-pane -p -t "=${wk}d:" | grep -qF "\\TCX{1:tcx:0c0d0e0f:$m12}XCT/"'
+for x in a b c d; do tmux kill-session -t "=$wk$x" 2>/dev/null; done
+
 # Supervisor, in its own root with fast clocks. The fake codex fails while
 # codex.fail exists; notify-send is a stub so tests raise no desktop popups.
 export TCX_ROOT=$TCX_ROOT/super; mkdir -p "$TCX_ROOT/bin"; log=$TCX_ROOT/codex.log

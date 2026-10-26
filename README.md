@@ -8,19 +8,19 @@ Codex can sit on either side, and two managers can talk as peers.
 Messages are files in per-agent inboxes. A wake-up only says "you have
 unread mail", and it never types into a box a human is typing in:
 
-- Codex is woken with `codex queue`, which starts a turn in the running
-  TUI and leaves its input box alone.
+- A Codex worker is woken by a marked line typed into its own tcx-owned
+  pane, only when its input box is empty. A Codex lead, in a pane a human
+  types in, is woken with `codex queue` instead.
 - Claude is woken by its own Monitor watch on its inbox.
-- A watchdog re-wakes unread mail. Only as an emergency, it types a
-  marked line, `\TCX{1:<from>:<epoch>:<uuid>}XCT/`, into a Codex pane that
-  tcx started and whose input box is empty. Human panes get alerts only.
+- A watchdog re-wakes unread mail with backoff, and tells a worker's
+  lead when a wake cannot get through. Human panes never get keys.
 
 ```
 lead (Claude or Codex)                      worker (Codex or Claude)
   tcx-lane.sh start ── hello, first prompt ──▶ hello-ack (epoch)
-  transport check note ── codex queue/Monitor ▶ read receipt = proven
+  transport check note ─── tmux/Monitor ─────▶ read receipt = proven
   answer / fix / rebase ──────── inbox ──────▶ ack, question, done
-  inbox event (Monitor or codex queue) ◀──────
+  inbox event (Monitor, or codex queue) ◀────
   review, rerun checks, ff-merge ◀─────────── done + report.md
              tcx-super.sh: health, re-wakes, marked fallback
 ```

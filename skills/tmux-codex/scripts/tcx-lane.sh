@@ -11,7 +11,8 @@
 # Env: TCX_CODEX (default: codex --yolo), TCX_CLAUDE (default: claude
 #      --dangerously-skip-permissions), TCX_CODEX_HOME (default $CODEX_HOME,
 #      else ~/.codex),
-#      TCX_DIR task dir in the worktree (default tmp/tcx), TCX_ROOT.
+#      TCX_DIR task dir in the worktree (default tmp/tcx), TCX_ROOT,
+#      TCX_WAKE Codex wake transport (default tmux; codex-queue opt-in).
 #      Commands run under bash: programs only (no shell functions or
 #      aliases, e.g. a fish codex2), and no quotes.
 set -euo pipefail
@@ -19,7 +20,7 @@ S=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 worker_skill=$(cd "$S/../../tmux-codex-worker" && pwd)/SKILL.md
 root=${TCX_ROOT:-$HOME/.local/state/tcx}
 dir=${TCX_DIR:-tmp/tcx}
-usage() { sed -n '2,15p' "$0" >&2; exit 2; }
+usage() { sed -n '2,16p' "$0" >&2; exit 2; }
 die() { echo "$*" >&2; exit 1; }
 agent() { TCX_ROOT=$root bash "$S/tcx-agent.sh" "$@"; }
 pane() { tmux capture-pane -p -t "=$1:" 2>/dev/null | grep -v '^[[:space:]]*$' || true; }
@@ -45,7 +46,10 @@ start() {
   mkdir -p "$wt/$dir"
 
   local home=${TCX_CODEX_HOME:-${CODEX_HOME:-$HOME/.codex}} cmd wake
-  if [ "$kind" = codex ]; then cmd=${TCX_CODEX:-codex --yolo}; wake=codex-queue
+  # A Codex worker is woken by typing into its own tcx-owned pane: codex
+  # queue reaches the thread through the shared server, which keeps an old
+  # lane's thread alive and would run the wake there too.
+  if [ "$kind" = codex ]; then cmd=${TCX_CODEX:-codex --yolo}; wake=${TCX_WAKE:-tmux}
   else cmd=${TCX_CLAUDE:-claude --dangerously-skip-permissions}; wake=monitor; fi
   # The inbox survives a restart, so a new incarnation reads what it missed.
   agent add "$name" kind="$kind" wake="$wake" state=starting owner=tcx pane="$name" \
