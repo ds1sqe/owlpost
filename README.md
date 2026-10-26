@@ -1,48 +1,64 @@
 # tmux-codex
 
-Claude leads, Codex works. Claude plans, dispatches, answers, audits and
-merges; each Codex CLI runs one task in its own tmux session and git
-worktree. Messages are files; tmux only wakes the other side, so a lost
-keystroke loses nothing.
+Agent-to-agent work between Claude Code and Codex CLI sessions on one
+machine. A lead plans, dispatches, answers, reviews and merges; each
+worker runs one task in its own tmux session and git worktree. Claude or
+Codex can sit on either side, and two managers can talk as peers.
+
+Messages are files in per-agent inboxes. A wake-up only says "you have
+unread mail", and it never types into a box a human is typing in:
+
+- Codex is woken with `codex queue`, which starts a turn in the running
+  TUI and leaves its input box alone.
+- Claude is woken by its own Monitor watch on its inbox.
+- A watchdog re-wakes unread mail. Only as an emergency, it types a
+  marked line, `\TCX{1:<from>:<epoch>:<uuid>}XCT/`, into a Codex pane that
+  tcx started and whose input box is empty. Human panes get alerts only.
 
 ```
-Claude (lead)                         Codex (worker, one per task)
-  plan + brief ──tcx-lane.sh start──▶ reads brief, works in its worktree
-  answer/fix/rebase ─ tmp/tcx/msg/ ─▶ ack, question, done (files)
-  "LEAD: msg <id>"  ── tcx-wake.sh ─▶ reads the file
-  Monitor(tcx-watch.sh) ◀── files ─── "CODEX <task>: msg <id>" ping
-  review, rerun checks, ff-merge ◀─── done + report.md
+lead (Claude or Codex)                      worker (Codex or Claude)
+  tcx-lane.sh start ── hello, first prompt ──▶ hello-ack (epoch)
+  transport check note ── codex queue/Monitor ▶ read receipt = proven
+  answer / fix / rebase ──────── inbox ──────▶ ack, question, done
+  inbox event (Monitor or codex queue) ◀──────
+  review, rerun checks, ff-merge ◀─────────── done + report.md
+             tcx-super.sh: health, re-wakes, marked fallback
 ```
 
 ## Contents
-- `skills/tmux-codex/`: the lead skill (Claude Code): workflow, pitfalls,
-  and scripts `tcx-lane.sh`, `tcx-msg.sh`, `tcx-wake.sh`, `tcx-watch.sh`.
-- `skills/tmux-codex/references/protocol.md`: the wire format both sides
-  follow.
-- `skills/tmux-codex-worker/`: the worker skill (Codex), with links to the
-  shared protocol and scripts.
+- `skills/tmux-codex/`: the lead skill (Claude Code and Codex), scripts
+  `tcx-{agent,lane,msg,wake,inbox,watch,log,super}.sh`.
+- `skills/tmux-codex/references/protocol.md`: the wire format (v3).
+- `skills/tmux-codex-worker/`: the worker skill (Codex and Claude).
+- `tests/run.sh`: self-checks against a temporary state dir.
 
 ## Install
 Claude Code:
 ```
-/plugin marketplace add ~/proj/tmux-codex
+/plugin marketplace add <path to this repo>
 /plugin install tmux-codex@tmux-codex
 ```
-Codex (links the worker skill into `~/.codex/skills` and `~/.codex-2/skills`):
+Codex (links both skills into `~/.codex/skills` and `~/.codex-2/skills`
+when present):
 ```
 ./install-codex.sh
 ```
 
-## Quick start (lead)
+## Quick start (Claude lead, Codex worker)
 ```bash
-S=<plugin>/skills/tmux-codex/scripts
+S=<repo>/skills/tmux-codex/scripts
+bash $S/tcx-agent.sh add me kind=claude wake=monitor owner=human pane=$TMUX_PANE
+bash $S/tcx-watch.sh me                   # under Claude Code's Monitor tool
 git worktree add -b feat/x wt/x main
-TCX_CODEX="codex --yolo" bash $S/tcx-lane.sh start lane-1 wt/x x plans/x.md
-bash $S/tcx-watch.sh "wt/x" "lane-1"      # under Claude Code's Monitor tool
-id=$(bash $S/tcx-msg.sh wt/x lead answer <question-id> <<<"Use port 4700.")
-bash $S/tcx-wake.sh lane-1 "$id"
-bash $S/tcx-lane.sh stop lane-1           # after the fast-forward merge
+bash $S/tcx-lane.sh start lane-x wt/x x plans/x.md --lead me
+bash $S/tcx-inbox.sh me                   # on each inbox event
+id=$(bash $S/tcx-msg.sh me lane-x answer --re <question-id> --task x <<<"Use port 4700.")
+bash $S/tcx-wake.sh lane-x
+bash $S/tcx-log.sh --task x --full > records/x-messages.md
+bash $S/tcx-lane.sh stop lane-x           # after the fast-forward merge
 ```
+A Claude worker: add `--kind claude`. A Codex lead registers with
+`kind=codex wake=codex-queue thread=$(bash $S/tcx-agent.sh thread "$PWD")`.
 
-Requirements: bash, tmux, git, Codex CLI. Keep `tmp/` (or your `TCX_DIR`)
-git-ignored in worked repos.
+Requirements: bash, tmux, git, Codex CLI and/or Claude Code; `notify-send`
+optional. Keep `tmp/` (or your `TCX_DIR`) git-ignored in worked repos.

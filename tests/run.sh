@@ -99,16 +99,50 @@ done
 A add w6 kind=claude wake=monitor owner=human
 touch "$TCX_ROOT/agents/boss/watch" "$TCX_ROOT/codex.fail"; touch -d '-60 sec' "$TCX_ROOT/agents/w6/watch"
 m3=$(send boss w3 note <<<"n3"); send boss w4 note <<<"n4" >/dev/null; send boss w6 note <<<"n6" >/dev/null
-super 7 > "$TCX_ROOT/super.out" & sp=$!
-sleep 1; second=$(super 2); wait $sp
+# Background runs start from a subshell so this shell prints no job notices.
+# Ticks slow down under load, so wait for the outcomes, not a fixed time.
+sp=$( (super 40 > "$TCX_ROOT/super.out" 2>&1 & echo $!) )
+sleep 1; second=$(super 2)
+for _ in $(seq 60); do
+  grep -q "w5: unreachable" "$TCX_ROOT/super.log" 2>/dev/null && grep -q "alert w4: " "$TCX_ROOT/super.log" &&
+    grep -q "alert w6: unread" "$TCX_ROOT/super.log" && grep -q "typed marker" "$TCX_ROOT/super.log" && break
+  sleep 0.5
+done
+bash "$S/tcx-super.sh" stop >/dev/null; while kill -0 "$sp" 2>/dev/null; do sleep 0.5; done
 slog=$(cat "$TCX_ROOT/super.log")
 check "second supervisor exits at once" 'grep -q "already runs" <<<"$second"'
 check "failed wake is logged" 'grep -q "wake w3 failed" <<<"$slog"'
 check "marker typed into the empty tcx pane" 'tmux capture-pane -p -t "=${sess}a:" | grep -qF "\\TCX{1:tcx:0a0b0c0d:$m3}XCT/"'
 check "pane with a draft gets an alert" 'grep -q "alert w4: .*input box is not empty" <<<"$slog"'
 check "and no keys" '! tmux capture-pane -p -t "=${sess}b:" | grep -q TCX'
-check "dead pane goes suspect then unreachable" 'grep -q "note to boss: w5: suspect" <<<"$slog" && grep -q "note to boss: w5: unreachable" <<<"$slog"'
+# A slow tick may pass both thresholds at once, so suspect can be skipped.
+check "dead pane ends unreachable" 'grep -q "note to boss: w5: unreachable" <<<"$slog"'
 check "the lead gets those notes from tcx" '[ "$(grep -l "^from: tcx" "$TCX_ROOT"/agents/boss/inbox/*.md | xargs grep -l "w5: unreachable" | wc -l)" -eq 1 ]'
 check "claude agent with stale watch gets an alert, no keys" 'grep -q "alert w6: unread mail and no working wake" <<<"$slog"'
+
+# Thread lookup from a fake rollout file.
+ch=$TCX_ROOT/codexhome; mkdir -p "$ch/sessions/2026/10/26" "$TCX_ROOT/wtx"; wtx=$(cd "$TCX_ROOT/wtx" && pwd -P)
+echo "{\"type\":\"session_meta\",\"payload\":{\"id\":\"x\",\"cwd\":\"$wtx\"}}" > "$ch/sessions/2026/10/26/rollout-2026-10-26T10-00-00-01a176d9-c9ed-7d11-af63-e1a3e74f39b3.jsonl"
+# Non-matching rollouts listed after the match must not hide it (pipefail).
+for k in 1 2 3 4; do echo '{"type":"session_meta","payload":{"cwd":"/elsewhere"}}' > "$ch/sessions/2026/10/26/rollout-2026-10-26T09-00-0$k-01a176d9-0000-0000-0000-00000000000$k.jsonl"; done
+check "thread lookup by cwd" '[ "$(CODEX_HOME=$ch A thread "$wtx")" = 01a176d9-c9ed-7d11-af63-e1a3e74f39b3 ]'
+check "no thread for another cwd" '! CODEX_HOME=$ch A thread "$TCX_ROOT" >/dev/null'
+
+# Log filters.
+out=$(bash "$S/tcx-log.sh" --agent w4)
+check "log --agent filters" 'grep -q "boss -> w4 note" <<<"$out" && ! grep -q "w3" <<<"$out"'
+send boss w3 note --task tk <<<"task note" >/dev/null
+out=$(bash "$S/tcx-log.sh" --task tk --full)
+check "log --task --full prints only that task" '[ "$(grep -c "^==> " <<<"$out")" -eq 1 ] && grep -q "task note" <<<"$out"'
+
+# Lifecycle: no active lane -> exit after TCX_SUPER_IDLE; stop ends a run.
+for x in boss w3 w4 w5 w6; do A set "$x" state=stopped; done
+TCX_SUPER_IDLE=1 super 15 >/dev/null; rc=$?
+check "idle supervisor exits on its own" '[ $rc -eq 0 ] && grep -q "no active lane" "$TCX_ROOT/super.log"'
+A add w7 kind=codex wake=codex-queue owner=tcx state=ok pane=
+sp=$( (super 30 >/dev/null 2>&1 & echo $!) ); sleep 2
+check "stop ends a running supervisor" 'bash "$S/tcx-super.sh" stop | grep -q "stopped supervisor"'
+sleep 1
+check "and it is gone with its pid file" '! kill -0 $sp 2>/dev/null && [ ! -e "$TCX_ROOT/super.pid" ]'
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

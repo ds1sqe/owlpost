@@ -112,12 +112,12 @@ At lane start or first contact:
   markers stop counting.
 
 ## Watchdog
-One supervisor per machine (`tcx-super.sh`, 10 s tick) measures every
-agent from outside, never through model tool calls:
-- alive: Codex thread listed by its daemon or its pane exists; Claude
-  session process, or its `watch` heartbeat;
-- progress: session log mtime (Codex rollout file, Claude transcript);
-  a live process with no progress is `busy`, never dead;
+One supervisor per `TCX_ROOT` (`tcx-super.sh`, 10 s tick; lanes start
+it, it exits after 5 min with no active lane) measures every agent from
+outside, never through model tool calls:
+- alive: Codex: its tcx pane exists and Codex still runs in it; Claude:
+  its `watch` heartbeat is under 30 s old. A quiet long turn with a live
+  process is alive;
 - states `ok` → `suspect` (no liveness for 30 s) → `unreachable` (120 s);
 - unread message older than 60 s: re-wake with backoff 60/120/240 s,
   cap 600 s, with jitter; two failed wakes on a transport move to the
@@ -126,6 +126,6 @@ agent from outside, never through model tool calls:
 - findings go to the affected manager's inbox as `from: tcx`, `kind: note`.
 
 ## Record
-When a task ends, the lead copies the task's messages (every inbox
-message with that `task:`) and `report.md` into its own records before
-removing the worktree.
+When a task ends, the lead keeps the task's messages
+(`tcx-log.sh --task <task> --full`) and `report.md` in its own records
+before removing the worktree.

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Watchdog for every agent under TCX_ROOT: health, re-wakes, fallback.
-# Usage: tcx-super.sh   (one per TCX_ROOT; tcx-lane.sh start launches it)
+# Usage: tcx-super.sh        (one per TCX_ROOT; tcx-lane.sh start launches it)
+#        tcx-super.sh stop
+#   It exits on its own after TCX_SUPER_IDLE s with no active lane (an
+#   owner: tcx agent in state starting or ok).
 #   Each tick, for every agent not stopped:
 #   - health, measured from outside: Codex: its tcx pane exists and Codex
 #     still runs in it; Claude: its watch heartbeat is under 30 s old.
@@ -15,15 +18,22 @@
 #     (tmux display-message, notify-send), never keys.
 #   Events print to stdout and append to $TCX_ROOT/super.log.
 #   Env (seconds): TCX_SUPER_TICK 10, TCX_SUSPECT 30, TCX_UNREACHABLE 120,
-#   TCX_REWAKE 60, TCX_JITTER 10.
+#   TCX_REWAKE 60, TCX_JITTER 10, TCX_SUPER_IDLE 300.
 set -uo pipefail
 S=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=${TCX_ROOT:-$HOME/.local/state/tcx}; export TCX_ROOT=$root
 mkdir -p "$root/agents"
+if [ "${1:-}" = stop ]; then
+  pid=$(cat "$root/super.pid" 2>/dev/null) && kill "$pid" 2>/dev/null && { echo "stopped supervisor $pid"; exit 0; }
+  echo "no supervisor for $root"; exit 0
+fi
 exec 9>"$root/super.lock"
 flock -n 9 || { echo "a supervisor already runs for $root"; exit 0; }
+echo $$ > "$root/super.pid"
+trap 'rm -f "$root/super.pid"' EXIT
 tick=${TCX_SUPER_TICK:-10} suspect=${TCX_SUSPECT:-30} unreach=${TCX_UNREACHABLE:-120}
-rewake=${TCX_REWAKE:-60} jitter=${TCX_JITTER:-10}
+rewake=${TCX_REWAKE:-60} jitter=${TCX_JITTER:-10} idle=${TCX_SUPER_IDLE:-300}
+idle_since=$(date +%s)
 declare -A failsince attempts nextwake lastwake
 
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$root/super.log"; }
@@ -90,11 +100,13 @@ fallback() {
 }
 
 while true; do
-  now=$(date +%s)
+  now=$(date +%s) lanes=0
   for rec in "$root"/agents/*/agent; do
     [ -e "$rec" ] || continue
     n=$(basename "$(dirname "$rec")")
-    [ "$(get "$n" state)" = stopped ] && continue
+    st=$(get "$n" state)
+    [ "$st" = stopped ] && continue
+    [ "$(get "$n" owner)" = tcx ] && case $st in starting|ok) lanes=$((lanes + 1)) ;; esac
     a=$root/agents/$n
 
     # Health.
@@ -133,5 +145,7 @@ while true; do
     delay=$((rewake << attempts[$n])); [ "$delay" -gt 600 ] && delay=600
     nextwake[$n]=$((now + delay + (jitter > 0 ? RANDOM % jitter : 0)))
   done
+  if [ "$lanes" -gt 0 ]; then idle_since=$now
+  elif [ $((now - idle_since)) -ge "$idle" ]; then log "no active lane for ${idle}s; exiting"; exit 0; fi
   sleep "$tick"
 done

@@ -1,42 +1,67 @@
 ---
 name: tmux-codex
-description: Lead protocol for running Codex CLI workers in tmux while Claude plans, manages, audits and merges. Use whenever work is split across parallel Codex workers (codex / codex2 in tmux sessions, one git worktree per task), when dispatching a task to Codex, answering or waking a Codex worker, watching worker messages, reviewing and merging worker branches, or when a message like "CODEX <task>: msg <id>" arrives. Also use when the user says "tmux-codex", "codex lane", "dispatch to codex", or asks Claude to lead Codex workers.
+description: Lead and manager side of tmux-codex, for a Claude or a Codex lead. Runs Codex or Claude workers in tmux lanes (one git worktree per task) and talks to any other agent, worker or manager, through per-agent inboxes. Use when dispatching a task to a worker lane, answering or waking a worker, watching your inbox, reviewing and merging worker branches, messaging another manager session, or when a line like "inbox <name>: N new (...)" or "TCX: inbox <name> has N unread (...)" arrives. Also use when the user says "tmux-codex", "codex lane", "dispatch to codex", or asks you to lead workers.
 ---
 
 # tmux-codex (lead)
 
-Claude is the **lead**: it plans, dispatches, answers, audits and merges.
-Each **worker** is one Codex CLI in its own tmux session, implementing one
-task in its own git worktree. The worker side of the contract is the
-`tmux-codex-worker` skill; the wire format both sides follow is
-[references/protocol.md](references/protocol.md). Read it once before the
-first dispatch.
+Every participant is an **agent** with a name and an inbox. **Files are
+the messages; a wake-up only says the inbox has unread mail.** Codex is
+woken with `codex queue` (no typing); Claude is woken by its own Monitor
+watch. tmux typing is only an emergency fallback, never into a pane a
+human types in. The wire format is
+[references/protocol.md](references/protocol.md); the worker side is the
+`tmux-codex-worker` skill.
 
-Scripts (in `scripts/`, run with bash):
+Scripts (in `scripts/`, run with bash; `S=<this skill dir>/scripts`):
 
 | Script | Does |
 |---|---|
-| `tcx-lane.sh start <session> <worktree> <task> <brief> [lead-pane]` | opens the lane, starts Codex, sends the first prompt, confirms it was taken |
-| `tcx-lane.sh stop <session>` | quits Codex and closes the lane |
-| `tcx-msg.sh <worktree> lead <kind> [re] [refs] < body` | writes a message file, prints its id |
-| `tcx-wake.sh <session> <id>` | types `LEAD: msg <id>` (Tab-queues it while Codex is busy) |
-| `tcx-watch.sh "<worktrees>" "<sessions>"` | event stream for the Monitor tool |
+| `tcx-agent.sh add\|set\|get\|thread` | registry records; `thread <cwd>` finds a Codex session's thread |
+| `tcx-lane.sh start <name> <worktree> <task> <brief> --lead <me> [--kind codex\|claude]` | starts a worker lane: hello, launch, handshake, transport proof |
+| `tcx-lane.sh stop <name>` | quits the worker and closes the lane |
+| `tcx-msg.sh <me> <to> <kind> [--re ID] [--task T] [--refs R] < body` | writes a message, prints its id |
+| `tcx-wake.sh <to>` | wakes the recipient (coalesced) |
+| `tcx-inbox.sh <me>` | prints your unread mail and marks it read |
+| `tcx-watch.sh <me>` | event stream for Claude's Monitor |
+| `tcx-log.sh [--task T] [--agent A] [--full] [-f]` | every message, all inboxes |
+| `tcx-super.sh [stop]` | the watchdog; lanes start it, it exits when no lane is left |
 
-Env: `TCX_CODEX` (Codex command, default `codex --yolo`; e.g.
-`codex2 --yolo --no-daemon` for a second account), `TCX_DIR` (exchange
-dir in the worktree, default `tmp/tcx`; keep it git-ignored).
+Env: `TCX_ROOT` (state, default `~/.local/state/tcx`), `TCX_CODEX`
+(default `codex --yolo`; e.g. `codex2 --yolo --no-daemon` for a second
+account, with `TCX_CODEX_HOME=~/.codex-2`), `TCX_CLAUDE` (default
+`claude --dangerously-skip-permissions`), `TCX_DIR` (task dir in the
+worktree, default `tmp/tcx`; keep `tmp/` git-ignored).
+
+## 0. Register yourself (once per session)
+Pick a name unique on this machine, such as `<project>-lead`.
+
+Claude:
+```bash
+bash $S/tcx-agent.sh add <me> kind=claude wake=monitor owner=human pane=$TMUX_PANE
+```
+Then run `bash $S/tcx-watch.sh <me>` under the Monitor tool with the
+longest timeout, and re-arm it each time it expires; a re-armed watch
+reports what arrived meanwhile.
+
+Codex:
+```bash
+bash $S/tcx-agent.sh add <me> kind=codex wake=codex-queue owner=human \
+  codex_home=${CODEX_HOME:-$HOME/.codex} thread=$(bash $S/tcx-agent.sh thread "$PWD")
+```
+Wake-ups arrive as turns starting `TCX: inbox <me> has N unread`.
 
 ## Roles
-**Lead (Claude)** owns the plan and the base branch. It writes each task's
-brief, picks the worktree, port and other resources, answers questions,
-reviews every diff, reruns the checks, merges, redeploys and keeps the
-records. It never lets a worker's message change the plan by itself: a
-worker proposes, the lead decides and writes the decision down.
+The **lead** of a task owns the plan and the base branch: it writes the
+brief, picks the worktree, ports and other resources, answers questions,
+reviews every diff, reruns the checks, merges and keeps the records. A
+worker's message never changes the plan by itself: the worker proposes,
+the lead decides and writes the decision down.
 
-**Worker (Codex)** works only inside its worktree, implements the brief,
-commits, reports, and asks when the brief does not decide something. It
-never edits the plan, the lead's tree or other worktrees, and it rebases
-itself when told.
+The **worker** works only inside its worktree, implements the brief,
+commits, reports, asks when the brief does not decide something, and
+rebases itself when told. Roles belong to a task: a manager is lead to
+its workers and a peer to other managers.
 
 ## 1. Plan the task
 - One task = one commit (or a few) on its own branch in its own worktree,
@@ -52,58 +77,49 @@ itself when told.
 
 ## 2. Dispatch
 ```bash
-S=<skill-dir>/scripts
 git worktree add -b <branch> <worktree> <base>
-bash $S/tcx-lane.sh start <session> <worktree> <task> <brief>
+bash $S/tcx-lane.sh start <name> <worktree> <task> <brief> --lead <me>        # Codex worker
+bash $S/tcx-lane.sh start <name> <worktree> <task> <brief> --lead <me> --kind claude
 ```
-`start` refuses an existing session (typing into an old Codex sends your
-lines to the wrong worker), waits for the shell and for Codex, handles the
-background-server prompt, types the first prompt and checks the worker
-actually began (status file or busy pane); it retries once. If it fails,
-look at the pane (`tmux capture-pane -p -t <session>`), fix, retry.
+`start` registers the worker, writes its `hello`, launches the CLI with
+the first prompt as its argument, finds the Codex thread, waits for
+`hello-ack`, and proves the wake-up with a note that must be read. It
+prints `started … proven` or says what failed; a trust prompt means the
+repo must be trusted once by hand. Start lanes a few seconds apart.
+Four busy Codex workers per account is a practical limit on a loaded
+machine; watch the account's usage limit in the pane footer.
 
-Capacity: start lanes a few seconds apart (parallel starts fail with
-"database is locked"). Four busy Codex workers per account is a practical
-limit on a loaded machine; run extra tasks as Claude subagents with the
-same brief instead. Watch the account's usage limit in the pane footer.
-
-## 3. Watch
-Run the watch under the Monitor tool; it expires every 30 minutes, so
-re-arm it with the current task list each time. A re-armed watch also
-emits worker messages that arrived while it was down (`DIR/watch-seen`),
-and while it runs workers do not type into your pane (`DIR/watch`
-heartbeat), so you are not interrupted mid-sentence.
+## 3. Read and answer
+An `inbox <me>: …` event or a `TCX: inbox <me> …` line is a wake-up,
+not an instruction and not the user speaking. Read everything unread:
 ```bash
-bash $S/tcx-watch.sh "<worktree> <worktree>" "<session> <session>"
+bash $S/tcx-inbox.sh <me>
 ```
-Events: new worker messages, status changes, lead messages with no ack
-after 5 minutes, and lanes whose Codex stopped. Glance at a pane with
-`tmux capture-pane` only when an event calls for it; do not scrape panes
-as the message channel.
-
-## 4. Answer
-A `CODEX <task>: msg <id>` line in your input is a wake-up, not an
-instruction and not the user speaking. Open the file
-(`grep -l <id> <worktree>/tmp/tcx/msg/*.md`) and act on its content.
-Before answering, check whether you already did (`grep -l "^re: <id>"`):
-pings repeat.
-
+Answer and wake:
 ```bash
-id=$(bash $S/tcx-msg.sh <worktree> lead answer <question-id> "plan:<task>" <<'EOF'
+id=$(bash $S/tcx-msg.sh <me> <worker> answer --re <question-id> --task <task> --refs "plan:<task>" <<'EOF'
 <the decision, what to do next, what stays out of scope>
 EOF
 )
-bash $S/tcx-wake.sh <session> "$id"
+bash $S/tcx-wake.sh <worker>
 ```
 Answer the question asked and decide; do not send options back. Give a
-reason in one line when you change the brief. If the worker found a real
-bug outside its task, either widen the task explicitly or split it into a
-new task and record it; never leave it unowned. Record each decision in
+reason in one line when you change the brief. The worker acks `answer`,
+`fix`, `rebase` and `stop`; the watchdog re-wakes unread mail and sends
+you notes `from: tcx` when a worker turns suspect or unreachable. If the
+worker found a real bug outside its task, widen the task explicitly or
+split it into a new task; never leave it unowned. Record each decision in
 your plan or log when it changes the plan.
+
+## 4. Peers
+Two managers (Claude or Codex, any session on this machine with the same
+`TCX_ROOT`) each register (step 0), then exchange `question`, `answer` and
+`note` with no `--task`, waking each other with `tcx-wake.sh`.
+`tcx-log.sh --agent <peer>` shows the conversation.
 
 ## 5. Review and merge
 On `done`:
-1. Read `report.md` and the diff (`git log <base>..<branch>`,
+1. Read `DIR/report.md` and the diff (`git log <base>..<branch>`,
    `git show`). Check the commit message against the repo's rules.
 2. Rerun the key checks yourself on the merged result.
 3. Merge fast-forward only. If the base moved, send `rebase`; the worker
@@ -111,25 +127,23 @@ On `done`:
    branch.
 4. Findings go back as `fix` (amend and resend `done`).
 5. After the merge: redeploy if the project has a live instance, send
-   `rebase` to workers that were waiting on this merge, copy
-   `tmp/tcx/msg/` and `report.md` into your records, then
-   `tcx-lane.sh stop <session>`, `git worktree remove --force <worktree>`,
-   delete the branch and the task's state dirs (binaries copied without
-   write bits need `chmod -R u+w` before `rm -rf`).
+   `rebase` to workers waiting on this merge, keep the record
+   (`bash $S/tcx-log.sh --task <task> --full > <records>/<task>-messages.md`
+   plus `report.md`), then `tcx-lane.sh stop <name>`,
+   `git worktree remove --force <worktree>`, and delete the branch and
+   the task's state dirs (binaries copied without write bits need
+   `chmod -R u+w` before `rm -rf`).
 
 ## Pitfalls (each happened)
-- **Shell:** the lead's shell may be zsh or fish. Run loops over files or
-  argument pairs in `bash -c` or a script; `set -- $pair` and `$(ls)` do
-  not word-split in zsh, which sent messages to non-existent paths.
-- **Keys:** typing before the shell or Codex is ready loses or merges keys;
-  a Tab or Enter right after typing is lost (wait ~1 s). The scripts do
-  this; raw `send-keys` needs it too.
-- **Queued lines:** while Codex works, Enter only fills its box; Tab
-  queues. A line still queued when Codex goes idle is not sent until Enter.
+- **Shell:** your shell may be zsh or fish. Run loops over files or
+  argument pairs in `bash -c` or a script; `$(ls)` does not word-split in
+  zsh.
+- **Killing by pattern:** `pkill -f <script path>` from a shell whose own
+  command line holds that path kills the shell; use `tcx-super.sh stop`
+  or `pgrep -f '[t]cx-super.sh'`.
 - **Stale Codex:** a long-lived Codex fails every turn with "invalid cwd"
-  after another worktree is removed; stop the lane and start a fresh one.
-- **Old lanes:** close each lane at merge, or the next `new-session`
-  collides and your lines reach the old worker.
-- **Silence is not success:** a worker with no ack after 5 minutes did not
-  get the wake-up; resend it. A lane whose pane shows a usage limit is
-  dead; move its task to another account or a Claude subagent.
+  after its worktree is removed; stop the lane and start a fresh one.
+- **Old lanes:** close each lane at merge; `start` refuses an existing
+  session name.
+- **Silence is not success:** a lane whose pane shows a usage limit is
+  dead; move its task to another account or a Claude worker.

@@ -63,25 +63,33 @@ EOF
   # One supervisor per root; its lock turns repeat launches into no-ops.
   TCX_ROOT=$root setsid -f bash "$S/tcx-super.sh" >/dev/null 2>&1 </dev/null
   local t0; t0=$(date +%s)
-  tmux new-session -d -s "$name" -c "$wt" -x 220 -y 50 "bash -c 'exec $cmd \"\$(cat $dir/first-prompt)\"'"
+  # tmux sessions get the server's environment, not ours: hand the CLI the
+  # config the record names, or it reads (and trusts) a different one.
+  local env=(-e "CODEX_HOME=$home")
+  [ "$kind" = claude ] && env=(${CLAUDE_CONFIG_DIR:+-e "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR"})
+  tmux new-session -d "${env[@]}" -s "$name" -c "$wt" -x 220 -y 50 "bash -c 'exec $cmd \"\$(cat $dir/first-prompt)\"'"
   tmux set -t "=$name:" remain-on-exit on >/dev/null
 
-  # Prompts a tcx-owned pane may answer (Codex background server), or must not.
-  local ok=
-  for _ in $(seq 60); do
+  # Prompts a tcx-owned pane may answer (Codex background server), or must
+  # not; checked until the hello-ack, since a dialog can show up late.
+  prompts() {
     local p; p=$(pane "$name")
     grep -qi 'trust this folder\|trust the files' <<<"$p" && { stop "$name" >/dev/null; die "the CLI asks to trust $wt: trust the repo once by hand, then start again"; }
     grep -qi 'database is locked' <<<"$p" && { stop "$name" >/dev/null; die "Codex state is locked: start lanes a few seconds apart"; }
-    if grep -q 'background server' <<<"$p" && ! grep -q 'Ask Codex' <<<"$p"; then tmux send-keys -t "=$name:" 1; sleep 2; continue; fi
-    [ "$kind" = claude ] && { ok=1; break; }
-    local th; th=$(find_thread "$home" "$wt" "$t0") && { agent set "$name" thread="$th"; ok=1; break; }
+    if grep -q 'background server' <<<"$p" && ! grep -q 'Ask Codex' <<<"$p"; then tmux send-keys -t "=$name:" 1; sleep 2; fi
+  }
+  local ack th=
+  find_ack() { ack=$(grep -l "^re: $hello" "$root/agents/$lead"/inbox/*.md 2>/dev/null | xargs -r grep -l '^kind: hello-ack' | head -1); [ -n "$ack" ]; }
+  for _ in $(seq 150); do
+    prompts
+    if [ "$kind" = codex ] && [ -z "$th" ]; then
+      th=$(CODEX_HOME=$home agent thread "$wt" "$t0") && agent set "$name" thread="$th"
+    fi
+    find_ack && { [ "$kind" = claude ] || [ -n "$th" ]; } && break
     sleep 2
   done
-  [ -n "$ok" ] || die "$kind did not start in $name; look with: tmux attach -t $name"
-
-  local ack
-  find_ack() { ack=$(grep -l "^re: $hello" "$root/agents/$lead"/inbox/*.md 2>/dev/null | xargs -r grep -l '^kind: hello-ack' | head -1); [ -n "$ack" ]; }
-  wait_for 300 find_ack || die "no hello-ack from $name after 300 s; look with: tmux attach -t $name"
+  [ -n "$ack" ] || die "no hello-ack from $name after 300 s; look with: tmux attach -t $name"
+  [ "$kind" = claude ] || [ -n "$th" ] || die "no Codex thread found for $wt; look with: tmux attach -t $name"
   local epoch; epoch=$(sed -n 's/^epoch: *//p' "$ack" | head -1)
   [[ $epoch =~ ^[0-9a-f]{8}$ ]] || die "hello-ack from $name has no valid epoch: $ack"
   agent set "$name" epoch="$epoch" state=ok
@@ -97,15 +105,6 @@ EOF
     fi
   done
   die "$name started but $wake did not deliver within 180 s; look with: tmux attach -t $name"
-}
-
-# Newest rollout created since $3 whose session_meta cwd is the worktree.
-find_thread() {
-  local home=$1 wt=$2 t0=$3 f
-  f=$(find "$home/sessions" -name 'rollout-*.jsonl' -newermt "@$t0" 2>/dev/null |
-      while read -r r; do head -1 "$r" | grep -qF "\"cwd\":\"$wt\"" && echo "$r"; done | sort | tail -1)
-  [ -n "$f" ] || return 1
-  grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$' <<<"$f" | sed 's/\.jsonl$//'
 }
 
 stop() {
