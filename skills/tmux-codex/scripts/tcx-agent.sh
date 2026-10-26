@@ -32,9 +32,11 @@ put() {
   new=$(cat "$rec" 2>/dev/null || true)
   for kv in "$@"; do
     [[ $kv =~ ^[a-z_]+=[^$'\n']*$ ]] || { echo "bad key=value: $kv" >&2; exit 2; }
-    k=${kv%%=*}
+    k=${kv%%=*} v=${kv#*=}
+    # Paths are read later from other cwds, so store them absolute.
+    case $k in codex_home|cwd) [ -z "$v" ] || v=$(realpath -m "$v") ;; esac
     new=$(grep -v "^$k: " <<<"$new" || true)
-    new+=$'\n'"$k: ${kv#*=}"
+    new+=$'\n'"$k: $v"
   done
   sed '/^$/d' <<<"$new" > "$rec.tmp" && mv "$rec.tmp" "$rec"
 }

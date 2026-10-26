@@ -120,6 +120,17 @@ check "dead pane ends unreachable" 'grep -q "note to boss: w5: unreachable" <<<"
 check "the lead gets those notes from tcx" '[ "$(grep -l "^from: tcx" "$TCX_ROOT"/agents/boss/inbox/*.md | xargs grep -l "w5: unreachable" | wc -l)" -eq 1 ]'
 check "claude agent with stale watch gets an alert, no keys" 'grep -q "alert w6: unread mail and no working wake" <<<"$slog"'
 
+# Path keys are stored absolute, whatever cwd set them.
+(cd "$TCX_ROOT" && A add wrel codex_home=.codex-home/ cwd=wt)
+check "relative codex_home and cwd stored absolute" '[ "$(A get wrel codex_home)" = "$(realpath -m "$TCX_ROOT/.codex-home")" ] && [ "$(A get wrel cwd)" = "$(realpath -m "$TCX_ROOT/wt")" ]'
+
+# install-codex.sh links into $CODEX_HOME by default, or every home given.
+ih=$TCX_ROOT/ihome; mkdir -p "$ih/a" "$ih/b"
+CODEX_HOME=$ih/a bash "$S/../../../install-codex.sh" >/dev/null
+check "install defaults to CODEX_HOME" '[ -f "$ih/a/skills/tmux-codex/SKILL.md" ] && [ -f "$ih/a/skills/tmux-codex-worker/SKILL.md" ]'
+bash "$S/../../../install-codex.sh" "$ih/b" "$ih/c" >/dev/null
+check "install links every home given" '[ -L "$ih/b/skills/tmux-codex" ] && [ -L "$ih/c/skills/tmux-codex-worker" ]'
+
 # Thread lookup from a fake rollout file.
 ch=$TCX_ROOT/codexhome; mkdir -p "$ch/sessions/2026/10/26" "$TCX_ROOT/wtx"; wtx=$(cd "$TCX_ROOT/wtx" && pwd -P)
 echo "{\"type\":\"session_meta\",\"payload\":{\"id\":\"x\",\"cwd\":\"$wtx\"}}" > "$ch/sessions/2026/10/26/rollout-2026-10-26T10-00-00-01a176d9-c9ed-7d11-af63-e1a3e74f39b3.jsonl"

@@ -38,10 +38,11 @@ Claude Code:
 /plugin marketplace add <path to this repo>
 /plugin install tmux-codex@tmux-codex
 ```
-Codex (links both skills into `~/.codex/skills` and `~/.codex-2/skills`
-when present):
+Codex (links both skills into `$CODEX_HOME/skills`, default
+`~/.codex/skills`; pass each Codex home you use, e.g. one per account):
 ```
-./install-codex.sh
+./install-codex.sh                          # $CODEX_HOME or ~/.codex
+./install-codex.sh ~/.codex /path/to/other-codex-home
 ```
 
 ## Quick start (Claude lead, Codex worker)

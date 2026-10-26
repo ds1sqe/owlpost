@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Link both skills into each Codex home so Codex loads them natively: the
 # worker skill, and the lead skill for a Codex lead.
-# Usage: install-codex.sh [codex-home ...]   (default: ~/.codex and ~/.codex-2 if present)
+# Usage: install-codex.sh [codex-home ...]   (default: $CODEX_HOME, else ~/.codex)
+#   Pass every Codex home you use, e.g. one per account.
 set -euo pipefail
 skills=$(cd "$(dirname "${BASH_SOURCE[0]}")/skills" && pwd)
-homes=("$@"); [ ${#homes[@]} -gt 0 ] || for h in ~/.codex ~/.codex-2; do [ -d "$h" ] && homes+=("$h"); done
+homes=("$@"); [ ${#homes[@]} -gt 0 ] || homes=("${CODEX_HOME:-$HOME/.codex}")
 for h in "${homes[@]}"; do
   mkdir -p "$h/skills"
   for s in tmux-codex tmux-codex-worker; do

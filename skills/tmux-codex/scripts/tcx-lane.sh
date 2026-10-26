@@ -9,7 +9,8 @@
 # receipt. It also launches the supervisor (tcx-super.sh) for TCX_ROOT.
 # The session is named after the agent.
 # Env: TCX_CODEX (default: codex --yolo), TCX_CLAUDE (default: claude
-#      --dangerously-skip-permissions), TCX_CODEX_HOME (default ~/.codex),
+#      --dangerously-skip-permissions), TCX_CODEX_HOME (default $CODEX_HOME,
+#      else ~/.codex),
 #      TCX_DIR task dir in the worktree (default tmp/tcx), TCX_ROOT.
 #      Commands run under bash: programs only (no shell functions or
 #      aliases, e.g. a fish codex2), and no quotes.
@@ -43,7 +44,7 @@ start() {
   [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] || echo "warning: $wt is not clean" >&2
   mkdir -p "$wt/$dir"
 
-  local home=${TCX_CODEX_HOME:-$HOME/.codex} cmd wake
+  local home=${TCX_CODEX_HOME:-${CODEX_HOME:-$HOME/.codex}} cmd wake
   if [ "$kind" = codex ]; then cmd=${TCX_CODEX:-codex --yolo}; wake=codex-queue
   else cmd=${TCX_CLAUDE:-claude --dangerously-skip-permissions}; wake=monitor; fi
   # The inbox survives a restart, so a new incarnation reads what it missed.
