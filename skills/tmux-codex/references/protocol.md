@@ -1,69 +1,131 @@
-# tmux-codex protocol (v2)
+# tmux-codex protocol (v3)
 
-One lead (Claude) and one worker (Codex) per task. **Files are the
-messages; tmux only wakes the other side.** A lost keystroke loses
-nothing, because every message is a file the other side reads on its next
-wake-up or poll.
+Agents (Claude Code or Codex CLI sessions) exchange messages as files.
+**Files are the messages; a transport only wakes the recipient.** A lost,
+repeated or garbled wake-up costs a delay, never a message. Any pairing
+works: Claude or Codex on either side, lead/worker within a task or peers.
 
-`DIR` is the task's exchange directory inside the worker's worktree
-(default `tmp/tcx`, git-ignored). `TASK` is the task's short name.
+## Agents
+An agent has a name matching `[a-z0-9][a-z0-9-]*`. State lives under
+`TCX_ROOT` (default `~/.local/state/tcx`):
 
-## Messages: `DIR/msg/`
-One file per message, append-only: never edited or deleted during the
-task. Name `<UTC yyyymmddThhmmss>-<id>.md`. Written to a
-hidden `.tmp` name, then renamed, so a reader never sees half a file.
-Write them with `tcx-msg.sh` (it prints the id).
+```text
+$TCX_ROOT/agents/<name>/
+  agent            # registry record from the handshake
+  inbox/<utc yyyymmddThhmmss.nnnnnnnnn>-<id>.md
+  receipts/<id>    # written by the recipient once it has read <id>
+  wake             # last wake attempt: time, transport, result
+  watch            # heartbeat touched by the agent's own watch
+```
+
+Task artifacts stay in the worker's worktree: `DIR/status` (one line:
+`WORKING <phase>` | `QUESTION <id>` | `BLOCKED <id>` | `DONE <hash>`) and
+`DIR/report.md` (commits, what changed and why, verification with exact
+commands and counts, deviations with the message ids that allowed them,
+anything pending).
+
+## Messages
+One file per message in the recipient's inbox, immutable, written to a
+hidden `.tmp` name and renamed. Write them with `tcx-msg.sh`.
 
 ```markdown
 ---
+v: 3
 id: <uuid v4>
-from: lead | codex
-kind: question | answer | fix | rebase | stop | ack | done | blocked
-re: <uuid>        # the message this replies to; required for answer, ack
+from: <agent>
+to: <agent>
+task: <task>      # absent for peer talk outside a task
+kind: <kind>
+re: <uuid>        # the message this replies to
 refs: [plan:<name>, file:<path>:<line>, msg:<uuid>, commit:<hash>]
 ---
 <body: plain text, as short as the point allows>
 ```
 
-| kind | from | meaning |
+| kind | sent by | meaning |
 |---|---|---|
-| question | codex | a decision the worker needs; it keeps working on anything independent |
-| blocked | codex | it cannot continue; says why (body `stopped` after a `stop`) |
-| done | codex | finished; names the commit and points at the report |
-| ack | codex | read a lead message; `re` = its id; body = what it will do |
-| answer | lead | the decision asked for (`re` = the question) |
-| fix | lead | review finding: amend the commit, send `done` again |
-| rebase | lead | rebase onto the current base tip, rerun what moved, send `done` again |
-| stop | lead | stop servers and browsers, send `blocked` with body `stopped` |
+| hello | starter | opens a session; see Handshake |
+| hello-ack | started agent | answers `hello` (`re` required) |
+| question | anyone | a decision the sender needs; it keeps working on anything independent |
+| answer | anyone | the decision asked for (`re` required) |
+| note | anyone | information, no reply needed |
+| fix | task lead | review finding: amend the commit, send `done` again |
+| rebase | task lead | rebase onto the current base tip, rerun what moved, send `done` again |
+| stop | task lead | stop servers and browsers, send `blocked` with body `stopped` |
+| ack | task worker | read an answer/fix/rebase/stop; body = what it will do (`re` required) |
+| done | task worker | finished; names the commit and points at the report |
+| blocked | task worker | cannot continue; says why |
 
-The worker acks every lead message. A lead message with no `ack` after
-about 5 minutes gets its wake-up resent. `refs` records what a message
-relies on; the final report cites message ids for every decision it used.
+Roles belong to a task, not to an agent: a manager is lead to its
+workers and a peer to another manager.
 
-## Wake-ups (one line, no content beyond the id)
-- lead → worker: `LEAD: msg <id>` typed into the worker's pane.
-- worker → lead: `CODEX <TASK>: msg <id>` typed into the lead's pane.
-  Skipped while the lead's watch is live (it touches `DIR/watch` every
-  few seconds): the watch already delivers the message, and typing into
-  the lead's pane splices into whatever the user is typing there.
+## Delivery
+Delivery is at least once.
+- Read with `tcx-inbox.sh <self>`: it prints every message without a
+  receipt, oldest first, and writes each receipt after printing it.
+- Read the whole unread set on every wake-up, at start and at each phase
+  change. A wake-up never needs to be acked.
+- Order is the file name's timestamp; causality is `re` and `refs`.
+- Acting twice on `fix`, `rebase` or `stop` must be harmless.
 
-A wake-up is never an instruction. The reader opens the file, and
-re-reads any unread files, on every wake-up. The worker also checks `msg/`
-at each phase change, and the lead also runs a file watch, so a lost
-wake-up is only a delay.
+## Wake-ups
+A wake-up says only "inbox dirty". One coalesced wake per recipient:
+while a wake is pending and younger than the backoff, a new message does
+not wake again. Event text names sender, kind and id for the human; the
+file wins if they differ.
 
-## Status: `DIR/status`
-One line, overwritten, for a quick view; the message files are
-authoritative:
-`WORKING <phase>` | `QUESTION <id>` | `BLOCKED <id>` | `DONE <hash>`.
+Transports, in order:
 
-## Report: `DIR/report.md`
-Written before `done` or `blocked`: the commits, what changed and why,
-verification with exact commands and counts, live evidence, deviations
-from the brief with the message ids that allowed them, and anything
-pending.
+| recipient | primary | emergency fallback |
+|---|---|---|
+| Codex | `CODEX_HOME=<home> codex queue --thread <uuid> --message <wake>` | typed into its tmux pane, only if the pane is tcx-owned and its input box is empty |
+| Claude | Monitor running `tcx-watch.sh <self>` | alert only (`tmux display-message`, `notify-send`); never typed |
+
+The fallback is used only when the supervisor marks every other
+transport unreachable and the registry records a tmux pane. A pane is
+`owner: tcx` (started by `tcx-lane.sh`, no human typing) or
+`owner: human`; tcx never types into a human pane.
+
+A typed wake is wrapped in a marker:
+
+```text
+\TCX{1:<from>:<epoch8>:<uuid>}XCT/
+regex: \\TCX\{1:[a-z0-9-]+:[0-9a-f]{8}:[0-9a-f-]{36}\}XCT/
+```
+
+A span counts only if `<uuid>` is an unread message in the reader's
+inbox and `<epoch8>` is the reader's current epoch. The reader strips
+valid spans, handles them as wake-ups, and treats the rest of the input
+as the human's possibly truncated text: quote it back and ask for the
+rest before acting on it.
+
+## Handshake
+At lane start or first contact:
+- `hello` body: `name`, `kind` (claude|codex), `version`, `task`,
+  `protocol: 3`, `transports` offered.
+- `hello-ack` body: `epoch` (8 hex, new per incarnation), `kind`,
+  `codex_home` or Claude session id, `thread` (Codex thread uuid),
+  `pane` and `owner` if in tmux, `transports` accepted.
+- The starter wakes over each accepted transport; a transport enters the
+  `agent` record only after a wake over it produced a receipt.
+- After any restart the agent sends a new `hello` with a new epoch; old
+  markers stop counting.
+
+## Watchdog
+One supervisor per machine (`tcx-super.sh`, 10 s tick) measures every
+agent from outside, never through model tool calls:
+- alive: Codex thread listed by its daemon or its pane exists; Claude
+  session process, or its `watch` heartbeat;
+- progress: session log mtime (Codex rollout file, Claude transcript);
+  a live process with no progress is `busy`, never dead;
+- states `ok` → `suspect` (no liveness for 30 s) → `unreachable` (120 s);
+- unread message older than 60 s: re-wake with backoff 60/120/240 s,
+  cap 600 s, with jitter; two failed wakes on a transport move to the
+  next one;
+- a Claude watch heartbeat older than 30 s raises an alert;
+- findings go to the affected manager's inbox as `from: tcx`, `kind: note`.
 
 ## Record
-At merge the lead copies `DIR/msg/` and `DIR/report.md` into its own
-records (for example a plan tree's `runs/<task>/`) before removing the
-worktree.
+When a task ends, the lead copies the task's messages (every inbox
+message with that `task:`) and `report.md` into its own records before
+removing the worktree.
