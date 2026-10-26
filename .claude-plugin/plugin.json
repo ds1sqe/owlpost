@@ -1,7 +1,7 @@
 {
   "name": "tmux-codex",
-  "version": "0.1.1",
-  "description": "Claude leads Codex CLI workers in tmux: plan, dispatch, answer, audit, merge. File-based messages, tmux wake-ups.",
+  "version": "0.2.0",
+  "description": "Agent-to-agent work between Claude Code and Codex CLI: either side leads or works, managers talk as peers. Per-agent file inboxes; wake-ups through codex queue and Monitor, never typing into a human's pane.",
   "author": { "name": "ds1sqe" },
   "license": "MIT",
   "keywords": ["codex", "tmux", "multi-agent", "orchestration", "worktree"],
