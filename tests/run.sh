@@ -132,7 +132,7 @@ sp=$( (super 40 > "$TCX_ROOT/super.out" 2>&1 & echo $!) )
 sleep 1; second=$(super 2)
 for _ in $(seq 60); do
   grep -q "w5: unreachable" "$TCX_ROOT/super.log" 2>/dev/null && grep -q "note to boss: w4: " "$TCX_ROOT/super.log" &&
-    grep -q "alert w6: has unread" "$TCX_ROOT/super.log" && grep -q "typed marker" "$TCX_ROOT/super.log" && break
+    grep -q "alert w6: has unread" "$TCX_ROOT/super.log" && grep -q "typed wake for w3" "$TCX_ROOT/super.log" && break
   sleep 0.5
 done
 bash "$S/tcx-super.sh" stop >/dev/null; while kill -0 "$sp" 2>/dev/null; do sleep 0.5; done
@@ -140,7 +140,7 @@ slog=$(cat "$TCX_ROOT/super.log")
 check "second supervisor exits at once" 'grep -q "already runs" <<<"$second"'
 check "failed wake is logged" 'grep -q "wake w3 failed" <<<"$slog"'
 check "marker typed into the empty tcx pane" 'tmux capture-pane -p -t "=${sess}a:" | grep -qF "\\TCX{1:tcx:0a0b0c0d:$m3}XCT/"'
-check "pane with a draft: its lead gets a note" 'grep -q "note to boss: w4: .*input box is not empty" <<<"$slog"'
+check "pane with a draft: its lead gets a note" 'grep -q "note to boss: w4: has unread mail and no wake reaches it" <<<"$slog"'
 check "and no keys" '! tmux capture-pane -p -t "=${sess}b:" | grep -q TCX'
 # A slow tick may pass both thresholds at once, so suspect can be skipped.
 check "dead pane ends unreachable" 'grep -q "note to boss: w5: unreachable" <<<"$slog"'
@@ -177,10 +177,12 @@ check "log --task --full prints only that task" '[ "$(grep -c "^==> " <<<"$out")
 
 # Lifecycle: no active lane -> exit after TCX_SUPER_IDLE; stop ends a run.
 for x in boss w3 w4 w5 w6; do A set "$x" state=stopped; done
-TCX_SUPER_IDLE=1 super 15 >/dev/null; rc=$?
+# Generous timeouts and waits: ticks slow down on a loaded machine.
+TCX_SUPER_IDLE=1 super 90 >/dev/null; rc=$?
 check "idle supervisor exits on its own" '[ $rc -eq 0 ] && grep -q "no active lane" "$TCX_ROOT/super.log"'
 A add w7 kind=codex wake=codex-queue owner=tcx state=ok pane=
-sp=$( (super 30 >/dev/null 2>&1 & echo $!) ); sleep 2
+sp=$( (super 90 >/dev/null 2>&1 & echo $!) )
+for _ in $(seq 60); do [ -s "$TCX_ROOT/super.pid" ] && break; sleep 0.5; done
 check "stop ends a running supervisor" 'bash "$S/tcx-super.sh" stop | grep -q "stopped supervisor"'
 sleep 1
 check "and it is gone with its pid file" '! kill -0 $sp 2>/dev/null && [ ! -e "$TCX_ROOT/super.pid" ]'

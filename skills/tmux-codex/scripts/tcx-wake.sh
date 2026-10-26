@@ -43,7 +43,8 @@ pending() {
     { echo "$agent: previous wake still pending"; exit 0; }
   return 0
 }
-case $(get wake) in
+# TCX_WAKE_VIA overrides the recorded transport (the supervisor's fallback).
+case ${TCX_WAKE_VIA:-$(get wake)} in
   tmux)
     pending
     pane=$(get pane)

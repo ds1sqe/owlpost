@@ -26,7 +26,10 @@ S=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=${TCX_ROOT:-$HOME/.local/state/tcx}; export TCX_ROOT=$root
 mkdir -p "$root/agents"
 if [ "${1:-}" = stop ]; then
-  pid=$(cat "$root/super.pid" 2>/dev/null) && kill "$pid" 2>/dev/null && { echo "stopped supervisor $pid"; exit 0; }
+  # Wait for the lock too, so a supervisor started right after this one
+  # does not find it still held.
+  pid=$(cat "$root/super.pid" 2>/dev/null) && kill "$pid" 2>/dev/null &&
+    { flock -w 10 "$root/super.lock" true; echo "stopped supervisor $pid"; exit 0; }
   echo "no supervisor for $root"; exit 0
 fi
 exec 9>"$root/super.lock"
@@ -97,23 +100,16 @@ oldest_unread() {   # prints "<mtime> <id>" of the oldest unread message
   done
 }
 
+# Typing goes through tcx-wake.sh's tmux transport, which owns the rules:
+# tcx-owned pane only, empty box only, one queued marker while busy.
 fallback() {
-  local n=$1 id=$2 pane epoch p
-  pane=$(get "$n" pane) epoch=$(get "$n" epoch)
-  if [ "$(get "$n" kind)" != codex ] || [ "$(get "$n" owner)" != tcx ] || [ -z "$pane" ] || [ -z "$epoch" ]; then
-    trouble "$n" "$id" "has unread mail and no wake reaches it; look at its pane"; return
+  local n=$1 id=$2
+  if [ "$(get "$n" kind)" = codex ] && [ "$(get "$n" owner)" = tcx ] &&
+     out=$(TCX_WAKE_VIA=tmux TCX_WAKE_GAP=0 bash "$S/tcx-wake.sh" "$n" 2>&1); then
+    log "typed wake for $n ($id): $out"
+  else
+    trouble "$n" "$id" "has unread mail and no wake reaches it; look at its pane"
   fi
-  p=$(pane_text "$pane")
-  # shortcut: the empty box is recognized by Codex's placeholder text;
-  # recheck it when Codex changes its input box.
-  if ! grep -q '^› Ask Codex' <<<"$p"; then
-    trouble "$n" "$id" "has unread mail, its wake failed, and its input box is not empty"; return
-  fi
-  tmux send-keys -t "=$pane:" -l "\\TCX{1:tcx:$epoch:$id}XCT/"
-  sleep 1   # a Tab or Enter sent right after typing is lost
-  if grep -q 'esc to interrupt' <<<"$p"; then tmux send-keys -t "=$pane:" Tab
-  else tmux send-keys -t "=$pane:" Enter; fi
-  log "typed marker into $pane for $n ($id)"
 }
 
 while true; do
@@ -168,5 +164,6 @@ while true; do
   done
   if [ "$lanes" -gt 0 ]; then idle_since=$now
   elif [ $((now - idle_since)) -ge "$idle" ]; then log "no active lane for ${idle}s; exiting"; exit 0; fi
-  sleep "$tick"
+  # Children inherit the lock's fd; the sleep must not keep it after a kill.
+  sleep "$tick" 9>&-
 done

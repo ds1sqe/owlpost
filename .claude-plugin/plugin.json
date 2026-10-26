@@ -1,6 +1,6 @@
 {
   "name": "tmux-codex",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Agent-to-agent work between Claude Code and Codex CLI: either side leads or works, managers talk as peers. Per-agent file inboxes; wake-ups through codex queue and Monitor, never typing into a human's pane.",
   "author": { "name": "ds1sqe" },
   "license": "MIT",
