@@ -56,4 +56,28 @@ send w1 lead ack --task t1 --re "$a" <<<"switching to 4700" >/dev/null
 got=$(inbox lead)
 check "lead reads the ack" 'grep -q "^kind: ack" <<<"$got" && grep -q "^re: $a" <<<"$got"'
 
+# Agent records.
+A() { bash "$S/tcx-agent.sh" "$@"; }
+A add w2 kind=codex wake=codex-queue thread=t-1 pane=
+A set w2 thread=t-2 epoch=0a1b2c3d
+check "record round-trip" '[ "$(A get w2 thread)" = t-2 ] && [ "$(A get w2 epoch)" = 0a1b2c3d ] && [ "$(A get w2 kind)" = codex ]'
+check "empty value kept as empty" '[ -z "$(A get w2 pane)" ] && grep -qx "pane: " "$TCX_ROOT/agents/w2/agent"'
+check "bad key rejected" '! A set w2 "Bad=1" 2>/dev/null'
+
+# Wake: one queue call for a burst, again after a read; fake codex on PATH.
+mkdir -p "$TCX_ROOT/bin"; log=$TCX_ROOT/codex.log
+printf '#!/usr/bin/env bash\necho "CODEX_HOME=$CODEX_HOME $*" >> %q\n' "$log" > "$TCX_ROOT/bin/codex"; chmod +x "$TCX_ROOT/bin/codex"
+wake() { PATH=$TCX_ROOT/bin:$PATH bash "$S/tcx-wake.sh" "$@"; }
+A set w2 codex_home=/h2
+check "nothing unread: no call" 'wake w2 >/dev/null && [ ! -e "$log" ]'
+m1=$(send lead w2 answer --re "$q" <<<"a1"); wake w2 >/dev/null
+send lead w2 note <<<"n1" >/dev/null; wake w2 >/dev/null
+check "burst makes one queue call" '[ "$(wc -l <"$log")" -eq 1 ]'
+check "queue call names the thread and home" 'grep -q "^CODEX_HOME=/h2 queue --thread t-2 --message TCX: inbox w2 has 1 unread (lead answer ${m1:0:8})" "$log"'
+inbox w2 >/dev/null; send lead w2 note <<<"n2" >/dev/null; wake w2 >/dev/null
+check "wakes again after a read" '[ "$(wc -l <"$log")" -eq 2 ]'
+check "monitor agent with stale watch exits 3" 'send w1 lead note <<<"x" >/dev/null; A add lead kind=claude wake=monitor; touch -d "-60 sec" "$TCX_ROOT/agents/lead/watch"; wake lead >/dev/null 2>&1; [ $? -eq 3 ]'
+touch "$TCX_ROOT/agents/lead/watch"
+check "monitor agent with live watch exits 0" 'wake lead >/dev/null'
+
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
