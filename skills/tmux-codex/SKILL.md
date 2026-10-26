@@ -28,8 +28,10 @@ Scripts (in `scripts/`, run with bash; `S=<this skill dir>/scripts`):
 | `tcx-super.sh [stop]` | the watchdog; lanes start it, it exits when no lane is left |
 
 Env: `TCX_ROOT` (state, default `~/.local/state/tcx`), `TCX_CODEX`
-(default `codex --yolo`; e.g. `codex2 --yolo --no-daemon` for a second
-account, with `TCX_CODEX_HOME=~/.codex-2`), `TCX_CLAUDE` (default
+(default `codex --yolo`; it runs under bash, so it must be a program,
+not a shell function or alias: for a second account use
+`TCX_CODEX="codex --yolo --no-daemon" TCX_CODEX_HOME=~/.codex-2`; the
+lane passes `CODEX_HOME` into the session), `TCX_CLAUDE` (default
 `claude --dangerously-skip-permissions`), `TCX_DIR` (task dir in the
 worktree, default `tmp/tcx`; keep `tmp/` git-ignored).
 

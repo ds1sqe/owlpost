@@ -11,13 +11,14 @@
 # Env: TCX_CODEX (default: codex --yolo), TCX_CLAUDE (default: claude
 #      --dangerously-skip-permissions), TCX_CODEX_HOME (default ~/.codex),
 #      TCX_DIR task dir in the worktree (default tmp/tcx), TCX_ROOT.
-#      Commands must not contain quotes.
+#      Commands run under bash: programs only (no shell functions or
+#      aliases, e.g. a fish codex2), and no quotes.
 set -euo pipefail
 S=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 worker_skill=$(cd "$S/../../tmux-codex-worker" && pwd)/SKILL.md
 root=${TCX_ROOT:-$HOME/.local/state/tcx}
 dir=${TCX_DIR:-tmp/tcx}
-usage() { sed -n '2,14p' "$0" >&2; exit 2; }
+usage() { sed -n '2,15p' "$0" >&2; exit 2; }
 die() { echo "$*" >&2; exit 1; }
 agent() { TCX_ROOT=$root bash "$S/tcx-agent.sh" "$@"; }
 pane() { tmux capture-pane -p -t "=$1:" 2>/dev/null | grep -v '^[[:space:]]*$' || true; }
