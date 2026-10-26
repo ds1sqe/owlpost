@@ -1,6 +1,6 @@
 {
   "name": "tmux-codex",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Claude leads Codex CLI workers in tmux: plan, dispatch, answer, audit, merge. File-based messages, tmux wake-ups.",
   "author": { "name": "ds1sqe" },
   "license": "MIT",
