@@ -6,7 +6,8 @@
 # start registers the agent, writes its hello, launches the CLI with the
 # first prompt as its argument (no typing), finds the Codex thread, waits
 # for hello-ack and proves the wake transport with a note that must get a
-# receipt. The session is named after the agent.
+# receipt. It also launches the supervisor (tcx-super.sh) for TCX_ROOT.
+# The session is named after the agent.
 # Env: TCX_CODEX (default: codex --yolo), TCX_CLAUDE (default: claude
 #      --dangerously-skip-permissions), TCX_CODEX_HOME (default ~/.codex),
 #      TCX_DIR task dir in the worktree (default tmp/tcx), TCX_ROOT.
@@ -16,7 +17,7 @@ S=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 worker_skill=$(cd "$S/../../tmux-codex-worker" && pwd)/SKILL.md
 root=${TCX_ROOT:-$HOME/.local/state/tcx}
 dir=${TCX_DIR:-tmp/tcx}
-usage() { sed -n '2,13p' "$0" >&2; exit 2; }
+usage() { sed -n '2,14p' "$0" >&2; exit 2; }
 die() { echo "$*" >&2; exit 1; }
 agent() { TCX_ROOT=$root bash "$S/tcx-agent.sh" "$@"; }
 pane() { tmux capture-pane -p -t "=$1:" 2>/dev/null | grep -v '^[[:space:]]*$' || true; }
@@ -59,6 +60,8 @@ EOF
 )
   printf '%s\n' "TCX: You are agent $name in a tmux-codex lane. Read and follow the worker skill at $worker_skill. AGENT=$name LEAD=$lead TASK=$task BRIEF=$brief DIR=$dir TCX_ROOT=$root TCX_BIN=$S HELLO=$hello. Start by reading your inbox." > "$wt/$dir/first-prompt"
 
+  # One supervisor per root; its lock turns repeat launches into no-ops.
+  TCX_ROOT=$root setsid -f bash "$S/tcx-super.sh" >/dev/null 2>&1 </dev/null
   local t0; t0=$(date +%s)
   tmux new-session -d -s "$name" -c "$wt" -x 220 -y 50 "bash -c 'exec $cmd \"\$(cat $dir/first-prompt)\"'"
   tmux set -t "=$name:" remain-on-exit on >/dev/null
