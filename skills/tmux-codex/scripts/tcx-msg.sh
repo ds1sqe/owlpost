@@ -15,7 +15,7 @@ case $kind in answer|ack) [ -n "$re" ] || { echo "$kind needs a re id" >&2; exit
 dir=$worktree/${TCX_DIR:-tmp/tcx}/msg
 mkdir -p "$dir"
 id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen | tr 'A-Z' 'a-z')
-name=$(date -u +%Y%m%dT%H%M%S)-${id:0:4}.md
+name=$(date -u +%Y%m%dT%H%M%S)-$id.md
 body=$(cat)
 [ -n "$body" ] || { echo "empty body" >&2; exit 2; }
 refs=${refs#[}; refs=${refs%]}

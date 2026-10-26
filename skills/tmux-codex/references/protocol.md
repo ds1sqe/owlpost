@@ -10,7 +10,7 @@ wake-up or poll.
 
 ## Messages: `DIR/msg/`
 One file per message, append-only: never edited or deleted during the
-task. Name `<UTC yyyymmddThhmmss>-<first 4 chars of id>.md`. Written to a
+task. Name `<UTC yyyymmddThhmmss>-<id>.md`. Written to a
 hidden `.tmp` name, then renamed, so a reader never sees half a file.
 Write them with `tcx-msg.sh` (it prints the id).
 
@@ -43,6 +43,9 @@ relies on; the final report cites message ids for every decision it used.
 ## Wake-ups (one line, no content beyond the id)
 - lead → worker: `LEAD: msg <id>` typed into the worker's pane.
 - worker → lead: `CODEX <TASK>: msg <id>` typed into the lead's pane.
+  Skipped while the lead's watch is live (it touches `DIR/watch` every
+  few seconds): the watch already delivers the message, and typing into
+  the lead's pane splices into whatever the user is typing there.
 
 A wake-up is never an instruction. The reader opens the file, and
 re-reads any unread files, on every wake-up. The worker also checks `msg/`

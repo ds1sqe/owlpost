@@ -2,7 +2,8 @@
 # Wake a pane about one message file: types "<prefix>: msg <id>".
 # Usage: tcx-wake.sh <pane> <id> [prefix]
 #   prefix defaults to LEAD (lead -> worker). A worker waking the lead uses
-#   "CODEX <task>".
+#   "CODEX <task>", and is skipped while the lead's watch is live
+#   (DIR/watch touched in the last 30 s; run from the worktree).
 # While Codex works, Enter only fills its input box, so the line is queued
 # with Tab; a line still queued when Codex goes idle is sent with Enter.
 set -euo pipefail
@@ -10,6 +11,12 @@ set -euo pipefail
 target=$1 id=$2 prefix=${3:-LEAD}
 line="$prefix: msg $id"
 tail_of() { tmux capture-pane -p -t "$target" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -8 || true; }
+# The lead's Monitor watch already delivers worker messages; typing into its
+# pane would splice into whatever the user is typing there.
+hb=${TCX_DIR:-tmp/tcx}/watch
+if [ "$prefix" != LEAD ] && [ -e "$hb" ] && [ $(( $(date +%s) - $(stat -c %Y "$hb") )) -lt 30 ]; then
+  echo "lead watch is live; not typing into $target"; exit 0
+fi
 tmux has-session -t "${target%%:*}" 2>/dev/null || { echo "no pane $target" >&2; exit 1; }
 
 tmux send-keys -t "$target" -l "$line"

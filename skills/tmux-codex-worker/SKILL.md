@@ -27,7 +27,9 @@ Start by writing `WORKING setup` to `DIR/status`.
 
 ## Messages
 Every message is a file in `DIR/msg/`; the tmux line only wakes the other
-side. Format and kinds: this skill's `references/protocol.md`. Write files with
+side. While the lead's watch runs, `tcx-wake.sh` skips typing into the
+lead's pane (the watch already delivers your file); run it from your
+worktree. Format and kinds: this skill's `references/protocol.md`. Write files with
 this skill's `scripts/tcx-msg.sh`:
 
 ```bash
@@ -36,7 +38,7 @@ id=$(TCX_DIR=<DIR> bash $M/tcx-msg.sh . codex question "" "plan:<task>,file:src/
 <one decision you need, what you recommend, what you keep doing meanwhile>
 EOF
 )
-bash $M/tcx-wake.sh <LEAD_PANE> "$id" "CODEX <TASK>"
+TCX_DIR=<DIR> bash $M/tcx-wake.sh <LEAD_PANE> "$id" "CODEX <TASK>"
 ```
 
 | You send | When |

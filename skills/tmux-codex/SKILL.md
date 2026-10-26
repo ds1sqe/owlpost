@@ -69,7 +69,10 @@ same brief instead. Watch the account's usage limit in the pane footer.
 
 ## 3. Watch
 Run the watch under the Monitor tool; it expires every 30 minutes, so
-re-arm it with the current task list each time.
+re-arm it with the current task list each time. A re-armed watch also
+emits worker messages that arrived while it was down (`DIR/watch-seen`),
+and while it runs workers do not type into your pane (`DIR/watch`
+heartbeat), so you are not interrupted mid-sentence.
 ```bash
 bash $S/tcx-watch.sh "<worktree> <worktree>" "<session> <session>"
 ```
