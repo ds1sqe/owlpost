@@ -3,6 +3,8 @@
 # Usage:
 #   tcx-lane.sh start <name> <worktree> <task> <brief> --lead <agent> [--kind codex|claude]
 #   tcx-lane.sh stop  <name>
+# start refuses when a Codex thread is already working in the worktree;
+# stop also ends the lane's own thread in the shared Codex server.
 # start registers the agent, writes its hello, launches the CLI with the
 # first prompt as its argument (no typing), finds the Codex thread, waits
 # for hello-ack and proves the wake transport with a note that must get a
@@ -20,7 +22,7 @@ S=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 worker_skill=$(cd "$S/../../tmux-codex-worker" && pwd)/SKILL.md
 root=${TCX_ROOT:-$HOME/.local/state/tcx}
 dir=${TCX_DIR:-tmp/tcx}
-usage() { sed -n '2,16p' "$0" >&2; exit 2; }
+usage() { sed -n '2,19p' "$0" >&2; exit 2; }
 die() { echo "$*" >&2; exit 1; }
 agent() { TCX_ROOT=$root bash "$S/tcx-agent.sh" "$@"; }
 pane() { tmux capture-pane -p -t "=$1:" 2>/dev/null | grep -v '^[[:space:]]*$' || true; }
@@ -51,6 +53,26 @@ start() {
   # lane's thread alive and would run the wake there too.
   if [ "$kind" = codex ]; then cmd=${TCX_CODEX:-codex --yolo}; wake=${TCX_WAKE:-tmux}
   else cmd=${TCX_CLAUDE:-claude --dangerously-skip-permissions}; wake=monitor; fi
+  if [ "$kind" = codex ]; then
+    # The shared Codex server keeps a stopped lane's thread loaded and can
+    # run input on it, so a thread already working in this worktree would
+    # race the new worker. Check the new home and the one this agent used
+    # last; never stop a thread this start did not create.
+    local h busy= idle= o
+    local last; last=$(agent get "$name" codex_home 2>/dev/null) || last=
+    [ "$last" = "$home" ] && last=
+    for h in "$home" "$last"; do
+      [ -n "$h" ] || continue
+      o=$(python3 "$S/tcx-codex.py" "$h" others "$wt" -) || continue
+      while read -r t st q; do
+        [ -n "$t" ] || continue
+        if [ "$st" = inProgress ] || [ "$q" -gt 0 ]; then busy+=" $t($st,$q queued,$h)"; else idle+=" $t"; fi
+      done <<<"$o"
+    done
+    [ -z "$busy" ] || die "a Codex thread is already working in $wt:$busy. Stop its lane (tcx-lane.sh stop <lane>) or let it finish; tcx does not stop threads it did not start"
+    [ -z "$idle" ] || echo "warning: idle Codex thread(s) loaded in $wt, left alone:$idle" >&2
+  fi
+
   # The inbox survives a restart, so a new incarnation reads what it missed.
   agent add "$name" kind="$kind" wake="$wake" state=starting owner=tcx pane="$name" \
     cwd="$wt" task="$task" lead="$lead" codex_home="$home" thread= epoch= proven=
@@ -114,14 +136,29 @@ EOF
 }
 
 stop() {
-  local name=$1
-  [ -f "$root/agents/$name/agent" ] && agent set "$name" state=stopped
-  tmux has-session -t "=$name" 2>/dev/null || { echo "no session $name"; return 0; }
-  local quit=/quit
-  [ "$(agent get "$name" kind 2>/dev/null)" = claude ] && quit=/exit
-  tmux send-keys -t "=$name:" C-u; sleep 1
-  tmux send-keys -t "=$name:" -l "$quit"; sleep 1; tmux send-keys -t "=$name:" Enter; sleep 2
-  tmux kill-session -t "=$name" 2>/dev/null || true
+  local name=$1 kind= thread= home= out
+  if [ -f "$root/agents/$name/agent" ]; then
+    agent set "$name" state=stopped
+    kind=$(agent get "$name" kind) thread=$(agent get "$name" thread) home=$(agent get "$name" codex_home)
+  fi
+  if tmux has-session -t "=$name" 2>/dev/null; then
+    local quit=/quit
+    [ "$kind" = claude ] && quit=/exit
+    tmux send-keys -t "=$name:" C-u; sleep 1
+    tmux send-keys -t "=$name:" -l "$quit"; sleep 1; tmux send-keys -t "=$name:" Enter; sleep 2
+    tmux kill-session -t "=$name" 2>/dev/null || true
+  fi
+  # Closing the pane does not end the thread: the shared Codex server keeps
+  # it and would run queued input on it. End the lane's own thread too.
+  if [ "$kind" = codex ] && [ -n "$thread" ] && [ -n "$home" ]; then
+    local rc=0
+    out=$(python3 "$S/tcx-codex.py" "$home" stop "$thread" 2>&1) || rc=$?
+    case $rc in
+      0) sed 's/^/  /' <<<"$out" ;;
+      4) ;;   # no shared server for that home (--no-daemon): nothing kept the thread
+      *) echo "warning: could not end thread $thread in $home: $out" >&2 ;;
+    esac
+  fi
   echo "stopped $name"
 }
 

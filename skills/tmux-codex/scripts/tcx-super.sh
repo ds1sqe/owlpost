@@ -18,6 +18,8 @@
 #     stuck message goes to its lead, or an alert (tmux display-message on
 #     that agent's own session; notify-send with TCX_NOTIFY=1) when it has
 #     no lead. Never keys.
+#   - about once a minute, a second Codex thread working in a Codex lane's
+#     worktree is reported to its lead (once per thread); never stopped.
 #   Events print to stdout and append to $TCX_ROOT/super.log.
 #   Env (seconds): TCX_SUPER_TICK 10, TCX_SUSPECT 30, TCX_UNREACHABLE 120,
 #   TCX_REWAKE 60, TCX_JITTER 10, TCX_SUPER_IDLE 300.
@@ -39,7 +41,8 @@ trap 'rm -f "$root/super.pid"' EXIT
 tick=${TCX_SUPER_TICK:-10} suspect=${TCX_SUSPECT:-30} unreach=${TCX_UNREACHABLE:-120}
 rewake=${TCX_REWAKE:-60} jitter=${TCX_JITTER:-10} idle=${TCX_SUPER_IDLE:-300}
 idle_since=$(date +%s)
-declare -A failsince attempts nextwake lastwake reported
+declare -A failsince attempts nextwake lastwake reported dupseen
+sweep=0
 
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$root/super.log"; }
 get() { bash "$S/tcx-agent.sh" get "$1" "$2" 2>/dev/null; }
@@ -113,7 +116,7 @@ fallback() {
 }
 
 while true; do
-  now=$(date +%s) lanes=0
+  now=$(date +%s) lanes=0 sweep=$((sweep + 1))
   for rec in "$root"/agents/*/agent; do
     [ -e "$rec" ] || continue
     n=$(basename "$(dirname "$rec")")
@@ -121,6 +124,22 @@ while true; do
     [ "$st" = stopped ] && continue
     [ "$(get "$n" owner)" = tcx ] && case $st in starting|ok) lanes=$((lanes + 1)) ;; esac
     a=$root/agents/$n
+
+    # A second Codex thread working in a lane's worktree (an old lane's
+    # thread kept by the shared server) races its worker: tell the lead
+    # once per thread, about every 6 ticks. Never stop it from here.
+    if [ $((sweep % 6)) -eq 1 ] && [ "$(get "$n" kind)" = codex ] && [ "$(get "$n" state)" = ok ]; then
+      th=$(get "$n" thread) home=$(get "$n" codex_home) cwd=$(get "$n" cwd)
+      if [ -n "$th" ] && [ -n "$home" ] && [ -n "$cwd" ] &&
+         others=$(python3 "$S/tcx-codex.py" "$home" others "$cwd" "$th" 2>/dev/null); then
+        while read -r t st q; do
+          [ -n "$t" ] && { [ "$st" = inProgress ] || [ "$q" -gt 0 ]; } || continue
+          [ -n "${dupseen[$t]:-}" ] && continue
+          dupseen[$t]=1
+          tell "$n" "a second Codex thread $t ($st, $q queued, $home) is working in its worktree; if it is an old lane's, end it with tcx-codex.py $home stop $t"
+        done <<<"$others"
+      fi
+    fi
 
     # Health.
     h=$(get "$n" health)

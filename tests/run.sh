@@ -107,6 +107,16 @@ m12=$(send lead w12 note <<<"n13"); wake w12 >/dev/null
 check "idle pane with a stuck queued marker gets a fresh one" 'tmux capture-pane -p -t "=${wk}d:" | grep -qF "\\TCX{1:tcx:0c0d0e0f:$m12}XCT/"'
 for x in a b c d; do tmux kill-session -t "=$wk$x" 2>/dev/null; done
 
+# tcx-codex.py: no server for a home is "nothing to act on" (exit 4), and
+# tcx-lane.sh stop still stops a Codex lane whose home has no server.
+python3 "$S/tcx-codex.py" "$TCX_ROOT/nohome" loaded >/dev/null 2>&1; rc=$?
+check "tcx-codex: no server -> exit 4" '[ $rc -eq 4 ]'
+python3 "$S/tcx-codex.py" >/dev/null 2>&1; rc=$?
+check "tcx-codex: bad usage -> exit 2" '[ $rc -eq 2 ]'
+A add w13 kind=codex wake=tmux owner=tcx state=ok thread=01a17749-a15e-7451-8311-800d5568469b codex_home="$TCX_ROOT/nohome"
+out=$(bash "$S/tcx-lane.sh" stop w13 2>&1); rc=$?
+check "stop with no server for its home succeeds" '[ $rc -eq 0 ] && grep -q "stopped w13" <<<"$out" && [ "$(A get w13 state)" = stopped ]'
+
 # Supervisor, in its own root with fast clocks. The fake codex fails while
 # codex.fail exists; notify-send is a stub so tests raise no desktop popups.
 export TCX_ROOT=$TCX_ROOT/super; mkdir -p "$TCX_ROOT/bin"; log=$TCX_ROOT/codex.log

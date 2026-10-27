@@ -61,5 +61,5 @@ bash $S/tcx-lane.sh stop lane-x           # after the fast-forward merge
 A Claude worker: add `--kind claude`. A Codex lead registers with
 `kind=codex wake=codex-queue thread=$(bash $S/tcx-agent.sh thread "$PWD")`.
 
-Requirements: bash, tmux, git, Codex CLI and/or Claude Code; `notify-send`
-optional. Keep `tmp/` (or your `TCX_DIR`) git-ignored in worked repos.
+Requirements: bash, tmux, git, python3 (talks to the shared Codex server),
+Codex CLI and/or Claude Code; `notify-send` optional. Keep `tmp/` (or your `TCX_DIR`) git-ignored in worked repos.

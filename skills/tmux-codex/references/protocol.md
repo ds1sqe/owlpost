@@ -125,7 +125,15 @@ outside, never through model tool calls:
   cap 600 s, with jitter; two failed wakes on a transport move to the
   next one;
 - a Claude watch heartbeat older than 30 s raises an alert;
+- a second top-level Codex thread working in a Codex lane's worktree, in
+  the lane's home (an old lane's thread the shared server kept), is
+  reported to the lane's lead once; the supervisor never stops it;
 - findings go to the affected manager's inbox as `from: tcx`, `kind: note`.
+
+A Codex thread runs in the shared Codex server of its home, not in its
+pane. `tcx-lane.sh stop` ends the lane's recorded thread there as well as
+the pane, and `tcx-lane.sh start` refuses while another Codex thread is
+working in the worktree.
 
 ## Record
 When a task ends, the lead keeps the task's messages

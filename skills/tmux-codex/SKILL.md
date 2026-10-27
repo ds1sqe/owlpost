@@ -26,6 +26,7 @@ Scripts (in `scripts/`, run with bash; `S=<this skill dir>/scripts`):
 | `tcx-watch.sh <me>` | event stream for Claude's Monitor |
 | `tcx-log.sh [--task T] [--agent A] [--full] [-f]` | every message, all inboxes |
 | `tcx-super.sh [stop]` | the watchdog; lanes start it, it exits when no lane is left |
+| `tcx-codex.py <codex_home> loaded\|info\|stop\|others` | the shared Codex server of one home: list, inspect or end a thread |
 
 Env: `TCX_ROOT` (state, default `~/.local/state/tcx`), `TCX_CODEX`
 (default `codex --yolo`; it runs under bash, so it must be a program,
@@ -84,6 +85,13 @@ git worktree add -b <branch> <worktree> <base>
 bash $S/tcx-lane.sh start <name> <worktree> <task> <brief> --lead <me>        # Codex worker
 bash $S/tcx-lane.sh start <name> <worktree> <task> <brief> --lead <me> --kind claude
 ```
+A Codex thread lives in the shared Codex server of its home, not in its
+pane: closing the pane leaves it running. So `start` refuses while a Codex
+thread is already working in the worktree (it names it; tcx never stops a
+thread it did not start), and `stop` ends the lane's own thread in its
+recorded home (`~/.codex`, `~/.codex-2`, ...) as well as the pane. Always
+`stop` a Codex lane before starting it again.
+
 `start` registers the worker, writes its `hello`, launches the CLI with
 the first prompt as its argument, finds the Codex thread, waits for
 `hello-ack`, and proves the wake-up with a note that must be read. It
