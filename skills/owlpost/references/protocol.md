@@ -8,7 +8,9 @@ at the window.** A lost, repeated or garbled wake-up costs a delay, never
 a message. Any pairing works: Claude or Codex on either side, lead and
 worker within a task, or peers.
 
-Everything is done with one command, `owl`.
+Everything is done with one command, `owl`. The mail is `owl` itself;
+lanes, wake-ups for agents that do not listen, and the watchdog are an
+add-on to it, `owl lane ...`, which the mail knows nothing about.
 
 ## Agents
 An agent has a name matching `[a-z0-9][a-z0-9-]*` and the address
@@ -64,7 +66,7 @@ Date: Tue, 15 Dec 2026 08:24:42 +0000
 Message-ID: <<id>@owl>                  the id is a UUID (v4)
 In-Reply-To: <<id>@owl>                 the message this answers ("re")
 References: <<id>@owl>
-Subject: [<kind>] <first line of the body>
+Subject: <kind>(<task>): <first line of the body>
 X-Owl-Protocol: 4
 X-Owl-Kind: <kind>
 X-Owl-Task: <task>                      absent for talk outside a task
@@ -75,6 +77,21 @@ Content-Transfer-Encoding: 8bit
 
 <body: plain text, as short as the point allows>
 ```
+
+A message is written like a commit message. The kind is its tag and the
+task its scope; the sender writes only the text: a first line that is the
+short description, under 70 characters, then a blank line and the details.
+When one line is enough, the message is that line.
+
+```
+question(auth): Which port does the API use?
+
+The config has 4700 and the README 8080.
+```
+
+Nobody types a subject. owl writes `Subject` from the first line, for mail
+tools, and `owl inbox` shows each message in that shape after the sender,
+the age and the short id.
 
 Only an agent (one with a mailbox) can write, so that it can be answered.
 Write them with `owl send <to>`, or `owl reply <id>` to answer one: the
@@ -92,9 +109,9 @@ are enough when they name one message; listings show eight.
 `*` stands for any run of characters (`reovim-*`). The message is written
 once per recipient, with the same id and the address as typed in `To`,
 into the mailbox of every agent it names who is here, the sender left
-out. Here means: not a stopped or failed lane, and not an agent with
-`wake: monitor` that has not listened for an hour (`owl ls` lists exactly
-these). A reply to a broadcast goes to its sender
+out. Here means: not stopped or failed, and not an agent without a
+`notify` line that has not listened for an hour (`owl ls` lists exactly
+these). The report box, `postmaster`, gets no broadcast. A reply to a broadcast goes to its sender
 alone. A broadcast needs no `ack` unless it gives an order.
 
 | kind | sent by | meaning |
@@ -135,18 +152,24 @@ second, and a wait that returns closes it (the file then says `off`). An
 agent whose heartbeat is under 10 s old and not closed is **listening**:
 it sees new mail itself and nothing else is done.
 
-For an agent that is not listening there is a fallback, named by `wake`
-in its record. A wake-up says only "you have unread mail". One coalesced
-wake per recipient: while a wake is pending and younger than the backoff,
-a new message does not wake again. Event text names sender, kind and id
-for the human; the file wins if they differ. Every attempt is a line in
+For an agent that is not listening the mail does one thing: it looks for
+a `notify` line in the agent's record and runs it. The line holds owl
+arguments, written by whoever made the agent reachable; the lanes write
+`notify: lane wake <name>`. Without one the mail waits in the mailbox and
+the sender is told so.
+
+`owl lane wake` is the fallback of the lanes, by the `wake` key of the
+record. A wake-up says only "you have unread mail". One coalesced wake
+per recipient: while a wake is pending and younger than the backoff, a new
+message does not wake again. Event text names sender, kind and id for the
+human; the file wins if they differ. Every attempt is a line in
 `log/owl.log`.
 
 | recipient that is not listening | fallback (`wake`) | when it cannot get through |
 |---|---|---|
 | Codex worker in an owl-owned pane | `tmux`: the marker below, typed into its pane only when its input box is empty (Tab while busy) | note to its lead |
 | Codex in a pane a human types in, or with no pane | `codex-queue`: `CODEX_HOME=<home> codex queue --thread <uuid> --message <wake>` | alert on its own terminal; never typed |
-| Claude, or any other agent | `monitor`: none; the mail waits until it listens again | note to its lead, or an alert if it has none; never typed |
+| Claude worker (`monitor`), or an agent with no `notify` line | none; the mail waits until it listens again | note to its lead, or an alert if it has none; never typed |
 
 A pane is `owner: owl` (started by `owl lane start` in tmux, no human
 typing) or `owner: human`; owl never types into a human pane. A Codex
@@ -184,7 +207,7 @@ At lane start:
   epoch; old markers stop counting.
 
 ## Watchdog
-One supervisor per state folder (`owl super`, 10 s tick; lanes start it,
+One supervisor per state folder (`owl lane super`, 10 s tick; lanes start it,
 it exits after 5 min with no active lane) measures every agent from
 outside, never through model tool calls. A lane's `state` is `starting`
 until its hello-ack, then `ok`; `failed` when its start gave up, `stopped`
@@ -209,6 +232,11 @@ pane. `owl lane stop` ends the lane's recorded thread there as well as
 the pane, and `owl lane start` refuses while another Codex thread is
 working in the worktree. A start that fails before the hello-ack takes
 its `hello` back, so the next start's worker reads exactly one.
+
+## Reports
+A bug in owl itself, or an idea for it, is a message to `postmaster`, a
+mailbox that is made when first written to. `owl help report` says what a
+report holds. The maintainer reads it with `owl postmaster inbox`.
 
 ## Record
 When a task ends, the lead keeps the task's messages

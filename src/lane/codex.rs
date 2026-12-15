@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::error::{Error, Result};
+use super::error::{Error, Result};
 use crate::util;
 
 pub struct Server {

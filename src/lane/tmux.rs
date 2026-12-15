@@ -6,8 +6,6 @@
 //! server whatever tmux the caller itself runs in. Empty means "the server
 //! this process would use anyway".
 
-use std::env;
-
 use crate::util;
 
 pub fn available() -> bool {
@@ -23,14 +21,6 @@ pub fn run(server: &str, args: &[&str]) -> Option<String> {
     };
     full.extend(args);
     util::out("tmux", &full)
-}
-
-/// This process's own pane when it runs inside tmux: `(server, pane id)`.
-pub fn here() -> Option<(String, String)> {
-    let (tmux, pane) = (env::var("TMUX").ok()?, env::var("TMUX_PANE").ok()?);
-    let mut parts = tmux.splitn(3, ',');
-    let server = format!("{},{}", parts.next()?, parts.next()?);
-    (!pane.is_empty()).then_some((server, pane))
 }
 
 /// The server a session lives on, as seen from this process.

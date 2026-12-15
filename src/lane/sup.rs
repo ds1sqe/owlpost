@@ -23,10 +23,12 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use crate::error::Result;
+use super::codex;
+use super::error::Result;
+use super::{tmux, wake};
 use crate::out;
 use crate::store::{self, Kind, Outgoing, Store};
-use crate::{codex, tmux, util, wake};
+use crate::util;
 
 #[derive(Default)]
 struct Track {
@@ -345,7 +347,7 @@ impl Sup<'_> {
                 agent,
                 &format!(
                     "a second Codex thread {id} ({}, {} queued, {home}) is working in its worktree; if it is an \
-                     old lane's, end it with: owl codex {home} stop {id}",
+                     old lane's, end it with: owl lane codex {home} stop {id}",
                     o.status,
                     o.queued,
                     id = o.id

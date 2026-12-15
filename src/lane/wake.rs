@@ -1,13 +1,15 @@
 //! Wake an agent about its unread mail. A wake-up says only "your inbox
 //! has unread mail"; the files are the messages.
 
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::error::{Error, Result};
+use super::error::{Error, Result};
+use super::tmux;
 use crate::store::Store;
-use crate::{tmux, util};
+use crate::util;
 
 /// An agent's epoch: eight hex digits, new for each incarnation.
 pub fn is_epoch(s: &str) -> bool {
@@ -62,7 +64,7 @@ fn attempt(store: &Store, agent: &str, via: Option<&str>, gap: u64) -> Result<St
         list.join(", ")
     );
     let now = util::now();
-    let wake_file = store.wake_file(agent);
+    let wake_file = store.state.join("agents").join(agent).join("wake");
     // Written before sending, so a reader faster than the transport still
     // counts as having consumed the wake.
     let record = |transport: &str| fs::write(&wake_file, format!("{now} {transport}\n"));
@@ -174,4 +176,42 @@ fn attempt(store: &Store, agent: &str, via: Option<&str>, gap: u64) -> Result<St
             "{agent}: no wake transport recorded"
         ))),
     }
+}
+
+/// The newest Codex thread (rollout file) for `cwd` in `home`, written
+/// since `since`.
+pub fn thread(home: &Path, cwd: &Path, since: u64) -> Option<String> {
+    // The first line of a rollout file is session_meta with its cwd near
+    // the start; the line is huge, so only its head is read.
+    let needle = format!("\"cwd\":\"{}\"", cwd.display());
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut dirs = vec![home.join("sessions")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("rollout-")
+                || !name.ends_with(".jsonl")
+                || util::mtime_secs(&path) < since
+            {
+                continue;
+            }
+            let mut head = [0u8; 4096];
+            let n = File::open(&path)
+                .and_then(|mut f| f.read(&mut head))
+                .unwrap_or(0);
+            if String::from_utf8_lossy(&head[..n]).contains(&needle) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    // rollout-<date>-<uuid>.jsonl
+    let stem = found.last()?.file_stem()?.to_str()?;
+    let id = stem.get(stem.len().checked_sub(36)?..)?;
+    util::is_uuid(id).then(|| id.to_string())
 }

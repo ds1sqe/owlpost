@@ -1,189 +1,48 @@
-//! owl: durable messages between agents on one machine.
+//! owl: a post office for AI agents on one machine. Every agent has a
+//! mailbox; this program is the mail. Workers in lanes (`owl lane ...`)
+//! are an add-on behind the `lane` feature.
 
-mod codex;
+mod cli;
 mod error;
 mod help;
-mod lane;
 mod store;
-mod sup;
-mod tmux;
 mod util;
-mod wake;
 
-use std::collections::{HashMap, HashSet};
+/// The mailbox for reports about owl itself, as every mail system has one.
+/// It is made when first written to or read, and no broadcast reaches it.
+const POSTMASTER: &str = "postmaster";
+
+/// The one add-on: workers in lanes. Its module knows the mail; the mail
+/// knows only this word, and hands `owl lane ...` over.
+const ADDON: &str = "lane";
+#[cfg(feature = "lane")]
+mod lane;
+#[cfg(not(feature = "lane"))]
+mod lane {
+    pub fn run(_: &[String]) -> u8 {
+        eprintln!(
+            "owl: this owl was built without lanes; `cargo install owlpost` builds it with them"
+        );
+        1
+    }
+}
+
+use std::collections::HashSet;
 use std::io::{IsTerminal, Read};
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 use std::{env, fs, io, thread};
 
+use cli::{
+    Args, Ctx, GLOBAL, check_free, default_name, git_exclude, is_command, nearest_config,
+    open_store, pane_here,
+};
 use error::{Error, Result};
 use store::{Kind, Message, Outgoing, Store};
 
-/// The guides travel with the binary, so a lane does not depend on where
-/// the repository is checked out.
-const LEAD: &str = include_str!("../skills/owlpost/SKILL.md");
-const WORKER: &str = include_str!("../skills/owlpost-worker/SKILL.md");
 const PROTOCOL: &str = include_str!("../skills/owlpost/references/protocol.md");
-
-/// Options every command takes, before or after the command.
-const GLOBAL: [&str; 2] = ["--as", "--root"];
-
-struct Args {
-    pos: Vec<String>,
-    values: HashMap<String, String>,
-    flags: HashSet<String>,
-}
-
-impl Args {
-    /// `values` take the next argument; `flags` stand alone. Anything else
-    /// starting with `-` is refused, so a typo never becomes a message body.
-    fn parse(argv: &[String], values: &[&str], flags: &[&str]) -> Result<Args> {
-        let mut a = Args {
-            pos: Vec::new(),
-            values: HashMap::new(),
-            flags: HashSet::new(),
-        };
-        let mut i = 0;
-        while i < argv.len() {
-            let t = argv[i].as_str();
-            if values.contains(&t) || GLOBAL.contains(&t) {
-                let v = argv
-                    .get(i + 1)
-                    .ok_or_else(|| Error::Syntax(format!("{t} needs a value")))?;
-                a.values.insert(t.to_string(), v.clone());
-                i += 1;
-            } else if flags.contains(&t) {
-                a.flags.insert(t.to_string());
-            } else if t.len() > 1 && t.starts_with('-') {
-                return Err(Error::Syntax(format!("unknown option: {t}")));
-            } else {
-                a.pos.push(t.to_string());
-            }
-            i += 1;
-        }
-        Ok(a)
-    }
-
-    fn value(&self, key: &str) -> Option<&str> {
-        self.values.get(key).map(String::as_str)
-    }
-
-    fn flag(&self, key: &str) -> bool {
-        self.flags.contains(key)
-    }
-
-    fn pos(&self, i: usize, what: &str) -> Result<&str> {
-        self.pos
-            .get(i)
-            .map(String::as_str)
-            .ok_or_else(|| Error::Syntax(format!("missing {what}")))
-    }
-
-    fn at_most(&self, n: usize) -> Result<()> {
-        match self.pos.get(n) {
-            Some(extra) => Err(Error::Syntax(format!("unexpected argument: {extra}"))),
-            None => Ok(()),
-        }
-    }
-}
-
-/// Where the state is and who is calling.
-struct Ctx {
-    store: Store,
-    /// The nearest `.owl/config` above the current directory.
-    config: Vec<(String, String)>,
-    /// The calling agent and where its name came from.
-    me: Option<(String, &'static str)>,
-}
-
-/// Where mail and state are: `--root`, else `$OWL_ROOT`, else `root:` in
-/// the config; one folder then, the XDG directories otherwise.
-fn open_store(flag: Option<&str>, config: &[(String, String)]) -> Store {
-    let root = flag
-        .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("OWL_ROOT")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(|| {
-            Some(store::kv(config, "root"))
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        });
-    root.map_or_else(Store::xdg, |r| Store::at(&util::realpath_m(&r)))
-}
-
-fn nearest_config() -> Vec<(String, String)> {
-    let Ok(mut dir) = env::current_dir() else {
-        return Vec::new();
-    };
-    loop {
-        let config = store::read_config(&dir);
-        if !config.is_empty() || !dir.pop() {
-            return config;
-        }
-    }
-}
-
-/// The agent that ran `init` in this very tmux pane, from this directory
-/// or one above. It lets several sessions share a directory: the pane
-/// tells them apart where one `.owl/config` cannot.
-fn by_pane(store: &Store) -> Option<String> {
-    let (server, pane) = tmux::here()?;
-    let cwd = env::current_dir().ok()?;
-    store.agents().into_iter().find(|agent| {
-        let r = store.record(agent);
-        let get = |key: &str| store::kv(&r, key);
-        get("pane") == pane
-            && get("tmux") == server
-            && !get("cwd").is_empty()
-            && cwd.starts_with(get("cwd"))
-            && !matches!(get("state"), "stopped" | "failed")
-    })
-}
-
-impl Ctx {
-    fn new(a: &Args) -> Ctx {
-        let config = nearest_config();
-        let env_of = |name: &str| env::var(name).ok().filter(|v| !v.is_empty());
-        let saved = |key: &str| Some(store::kv(&config, key).to_string()).filter(|v| !v.is_empty());
-        let store = open_store(a.value("--root"), &config);
-        let me = a
-            .value("--as")
-            .map(|n| (n.to_string(), "the command line"))
-            .or_else(|| env_of("OWL_AGENT").map(|n| (n, "$OWL_AGENT")))
-            .or_else(|| by_pane(&store).map(|n| (n, "this tmux pane")))
-            .or_else(|| saved("agent").map(|n| (n, ".owl/config")));
-        Ctx { store, config, me }
-    }
-
-    fn me(&self) -> Result<&str> {
-        let (name, _) = self.me.as_ref().ok_or_else(|| {
-            Error::Usage(
-                "no agent here: run `owl init` in this directory, or say an agent's name first: `owl <name> ...`"
-                    .into(),
-            )
-        })?;
-        store::check_name("agent", name)?;
-        Ok(name)
-    }
-
-    /// My name, with an inbox to read.
-    fn my_inbox(&self) -> Result<&str> {
-        let me = self.me()?;
-        if self.store.has_inbox(me) {
-            Ok(me)
-        } else {
-            Err(Error::Usage(format!(
-                "{me} is not an agent yet (no mailbox under {}): run `owl init {me} --no-bind` first",
-                self.store.mail.display()
-            )))
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -207,10 +66,7 @@ fn main() -> ExitCode {
     match run(env::args().skip(1).collect()) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            match &e {
-                Error::NoServer => {}
-                e => eprintln!("owl: {e}"),
-            }
+            eprintln!("owl: {e}");
             ExitCode::from(e.code())
         }
     }
@@ -233,6 +89,9 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
         let name = &argv[0];
         let root = said("--root").and_then(|at| global.iter().chain(&argv).nth(at + 1));
         let store = open_store(root.map(String::as_str), &nearest_config());
+        if name == POSTMASTER {
+            store.put(POSTMASTER, &[("owner", "human")])?;
+        }
         if store::check_name("agent", name).is_err()
             || !(store.registered(name) || store.has_inbox(name))
         {
@@ -253,6 +112,11 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
         return Ok(2);
     }
     let cmd = argv.remove(0);
+    // The add-on takes its command whole and answers for itself.
+    if cmd == ADDON {
+        argv.extend(global);
+        return Ok(lane::run(&argv));
+    }
     if matches!(cmd.as_str(), "help" | "--help" | "-h") {
         return show_help(argv.first().map(String::as_str));
     }
@@ -275,31 +139,15 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
     })
 }
 
-fn is_command(word: &str) -> bool {
-    help::command(word).is_some() || matches!(word, "help" | "version")
-}
-
-/// An agent may not be called like a command, or `owl <agent> <command>`
-/// could not be read. `owl` itself is the watchdog's name.
-fn check_free(name: &str) -> Result<()> {
-    if is_command(name) || matches!(name, "owl" | "all") {
-        return Err(Error::Usage(format!(
-            "{name} is an owl word and cannot be an agent's name"
-        )));
-    }
-    store::check_name("agent", name)
-}
-
 fn show_help(topic: Option<&str>) -> Result<u8> {
     match topic {
         None => out!("{}", help::OVERVIEW),
-        Some("lead") => out!("{}", skill_body(LEAD)),
-        Some("worker") => out!("{}", skill_body(WORKER)),
         Some("protocol") => out!("{}", PROTOCOL.trim_end()),
+        Some(ADDON) => return Ok(lane::run(&["help".to_string()])),
         Some("files") => out!("{}", help::FILES),
         Some("env") => out!("{}", help::ENV),
         Some("names") => out!("{}", help::NAMES),
-        Some("plumbing") => out!("{}", help::PLUMBING),
+        Some("report") => out!("{}", help::REPORT),
         Some(name) => match help::command(name) {
             Some(c) => out!("{}", help::page(c)),
             None => return Err(unknown("help topic", name)),
@@ -309,9 +157,7 @@ fn show_help(topic: Option<&str>) -> Result<u8> {
 }
 
 /// The guides `owl help <topic>` prints, besides the command pages.
-const TOPICS: [&str; 7] = [
-    "lead", "worker", "protocol", "files", "env", "names", "plumbing",
-];
+const TOPICS: [&str; 6] = ["protocol", "files", "env", "names", "report", "lane"];
 
 fn unknown(what: &str, name: &str) -> Error {
     let topics: &[&str] = if what == "command" { &[] } else { &TOPICS };
@@ -329,10 +175,7 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
             Ok(0)
         }
         "init" => {
-            let a = parse(
-                &["--kind", "--wake", "--codex-home", "--wait"],
-                &["--no-bind"],
-            )?;
+            let a = parse(&["--wait"], &["--no-bind"])?;
             init(&Ctx::new(&a), &a)
         }
         "send" => {
@@ -344,7 +187,7 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
             reply(&Ctx::new(&a), &a)
         }
         "inbox" => {
-            let a = parse(&[], &["--peek", "-w", "--wait"])?;
+            let a = parse(&[], &["--peek", "--full", "-w", "--wait"])?;
             inbox(&Ctx::new(&a), &a)
         }
         "ls" => {
@@ -370,16 +213,6 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
             a.at_most(0)?;
             watch(&Ctx::new(&a), Watch::Forever, None)
         }
-        "wake" => {
-            let a = parse(&[], &[])?;
-            a.at_most(1)?;
-            let gap = util::env_u64("OWL_WAKE_GAP", 120);
-            out!(
-                "{}",
-                wake::wake(&Ctx::new(&a).store, a.pos(0, "<agent>")?, None, gap)?
-            );
-            Ok(0)
-        }
         "status" => {
             let a = parse(&[], &[])?;
             a.at_most(1)?;
@@ -401,49 +234,7 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
             let a = parse(&[], &["-a"])?;
             agent(&Ctx::new(&a).store, &a)
         }
-        "lane" => {
-            let a = parse(
-                &["--lead", "--kind", "--codex-home"],
-                &["--trust", "--no-tmux"],
-            )?;
-            lane(&Ctx::new(&a), &a)
-        }
-        "super" => {
-            let a = parse(&[], &[])?;
-            a.at_most(1)?;
-            let store = Ctx::new(&a).store;
-            match a.pos.first().map(String::as_str) {
-                None => sup::run(&store)?,
-                Some("stop") => out!("{}", sup::stop(&store)?),
-                Some(other) => {
-                    return Err(Error::Syntax(format!("unknown super command: {other}")));
-                }
-            }
-            Ok(0)
-        }
-        "codex" => codex_cmd(&parse(&[], &[])?),
         other => Err(unknown("command", other)),
-    }
-}
-
-/// A skill without its front matter, which is for the CLI that loads it,
-/// not for a reader.
-fn skill_body(skill: &str) -> &str {
-    skill
-        .strip_prefix("---\n")
-        .and_then(|s| s.split_once("\n---\n"))
-        .map_or(skill, |(_, body)| body)
-        .trim()
-}
-
-fn one_of(what: &str, value: &str, allowed: &[&str]) -> Result<()> {
-    if allowed.contains(&value) {
-        Ok(())
-    } else {
-        Err(Error::Syntax(format!(
-            "bad {what}: {value} ({})",
-            allowed.join(" or ")
-        )))
     }
 }
 
@@ -456,7 +247,7 @@ fn init(ctx: &Ctx, a: &Args) -> Result<u8> {
     // `--no-bind` claims neither the directory nor the pane: a subagent
     // shares both with the session that spawned it.
     let no_bind = a.flag("--no-bind");
-    let here = if no_bind { None } else { tmux::here() };
+    let here = if no_bind { None } else { pane_here() };
     let bound = store::read_config(&cwd);
     let bound = store::kv(&bound, "agent");
     // Without a name: the agent this directory already has, else one made
@@ -472,7 +263,7 @@ fn init(ctx: &Ctx, a: &Args) -> Result<u8> {
             ));
         }
         None if bound.is_empty() => {
-            derived = lane::default_name(&cwd, "");
+            derived = default_name(&cwd, "");
             if store::check_name("agent", &derived).is_err() {
                 return Err(Error::Usage(format!(
                     "no name can be made from {}: give one, `owl init <name>`",
@@ -521,50 +312,20 @@ fn init(ctx: &Ctx, a: &Args) -> Result<u8> {
         )));
     }
     let known = store.registered(name);
-    if known && store.get(name, "owner") == "owl" {
+    // A record somebody else keeps (an add-on's worker) is not re-made here.
+    let owner = store.get(name, "owner");
+    if known && !matches!(owner.as_str(), "" | "human") {
         return Err(Error::Usage(format!(
-            "{name} is a lane worker; `owl lane start` owns its record"
+            "{name} is run by {owner}; its record is not yours to change"
         )));
     }
 
     let mut set: Vec<(&str, String)> = Vec::new();
-    let kind = a
-        .value("--kind")
-        .map_or_else(|| store.get(name, "kind"), String::from);
-    let kind = if kind.is_empty() {
-        "claude".to_string()
-    } else {
-        kind
-    };
-    one_of("--kind", &kind, &["claude", "codex"])?;
-    if !known || a.value("--kind").is_some() {
-        set.push(("kind", kind.clone()));
-    }
-    // A human may type in this agent's pane, so it is never woken by keys.
-    match a.value("--wake") {
-        Some(w) => {
-            one_of("--wake", w, &["monitor", "codex-queue"])?;
-            set.push(("wake", w.to_string()));
-        }
-        None if !known || a.value("--kind").is_some() => {
-            set.push((
-                "wake",
-                if kind == "codex" {
-                    "codex-queue"
-                } else {
-                    "monitor"
-                }
-                .to_string(),
-            ));
-        }
-        None => {}
-    }
     if !known {
         set.push(("owner", "human".to_string()));
     }
-    // Where this session runs is a fact, not a choice: its directory, its
-    // tmux pane (none outside tmux) and its Codex thread are looked up
-    // every time.
+    // Where this session runs is a fact, not a choice: its directory and
+    // its tmux pane (none outside tmux) are looked up every time.
     set.push(("cwd", cwd.to_string_lossy().into_owned()));
     set.push(("state", String::new()));
     let (server, pane) = here.clone().unwrap_or_default();
@@ -576,32 +337,13 @@ fn init(ctx: &Ctx, a: &Args) -> Result<u8> {
             && !pane.is_empty()
             && get("pane") == pane
             && get("tmux") == server
-            && get("owner") != "owl"
+            && matches!(get("owner"), "" | "human")
         {
             store.put(&other, &[("pane", ""), ("tmux", "")])?;
         }
     }
     set.push(("pane", pane));
     set.push(("tmux", server));
-    if kind == "codex" {
-        let home = a
-            .value("--codex-home")
-            .map(String::from)
-            .or_else(|| Some(store.get(name, "codex_home")).filter(|h| !h.is_empty()))
-            .or_else(|| env::var("CODEX_HOME").ok())
-            .map_or_else(|| util::home().join(".codex"), PathBuf::from);
-        let real = fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
-        match lane::thread(&home, &real, util::now().saturating_sub(86_400)) {
-            Some(thread) => set.push(("thread", thread)),
-            None => eprintln!(
-                "owl: no Codex thread found for {} in {}: `codex queue` cannot reach {name} until \
-                 `owl init {name} --kind codex` runs inside its Codex session",
-                real.display(),
-                home.display()
-            ),
-        }
-        set.push(("codex_home", home.to_string_lossy().into_owned()));
-    }
     if let Some(wait) = a.value("--wait") {
         wait.parse::<u64>()
             .map_err(|_| Error::Syntax(format!("bad --wait: {wait}")))?;
@@ -618,7 +360,7 @@ fn init(ctx: &Ctx, a: &Args) -> Result<u8> {
             config.push(("root", root));
         }
         store::write_config(&cwd, &config)?;
-        lane::git_exclude(&cwd);
+        git_exclude(&cwd);
     }
     let from = match (bind, here) {
         (true, _) => ".owl/config",
@@ -686,20 +428,21 @@ fn copies(store: &Store, id: &str) -> Result<Vec<Message>> {
 }
 
 /// How long ago an agent last listened for its mail. `None`: it never has
-/// to, something else wakes it. `Some(None)`: it should, and never did.
+/// to, its record names a wake-up hook. `Some(None)`: it should, and never
+/// did.
 fn unseen(store: &Store, name: &str) -> Option<Option<u64>> {
     match store.last_beat(name) {
-        0 => (store.get(name, "wake") == "monitor").then_some(None),
+        0 => store.get(name, "notify").is_empty().then_some(None),
         beat => Some(Some(util::now().saturating_sub(beat))),
     }
 }
 
-/// Gone: a lane that was stopped or has failed, and an agent that only its
-/// own listening wakes, when it has not listened for an hour. Nothing of a
-/// gone agent is deleted.
+/// Gone: an agent whose record says stopped or failed, and one that only
+/// its own listening reaches, when it has not listened for an hour.
+/// Nothing of a gone agent is deleted.
 fn gone(store: &Store, name: &str) -> bool {
     matches!(store.get(name, "state").as_str(), "stopped" | "failed")
-        || (store.get(name, "wake") == "monitor"
+        || (store.get(name, "notify").is_empty()
             && matches!(unseen(store, name), Some(Some(age)) if age > 3600))
 }
 
@@ -726,12 +469,16 @@ fn glob(pattern: &str, name: &str) -> bool {
 /// or a pattern such as `reovim-*`) those of everyone here but me.
 fn recipients(store: &Store, to: &str, me: &str) -> Result<Vec<String>> {
     if to != "all" && !to.contains('*') {
+        if to == POSTMASTER && !store.has_inbox(to) {
+            store.put(POSTMASTER, &[("owner", "human")])?;
+        }
         return Ok(vec![to.to_string()]);
     }
     let here: Vec<String> = store
         .agents()
         .into_iter()
-        .filter(|name| name != me && (to == "all" || glob(to, name)) && !gone(store, name))
+        .filter(|name| name != me && name != POSTMASTER)
+        .filter(|name| (to == "all" || glob(to, name)) && !gone(store, name))
         .collect();
     if here.is_empty() {
         return Err(Error::Usage(format!(
@@ -787,7 +534,7 @@ fn post(ctx: &Ctx, a: &Args, to: &str, kind: Kind, re: Option<&Message>) -> Resu
         Some(body) => body.to_string(),
         None => read_body()?,
     };
-    // A lane worker's mail belongs to its task, and an answer to the task
+    // An agent bound to a task writes under it, and an answer under the task
     // of what it answers, unless --task says otherwise.
     let own_task = if store::kv(&ctx.config, "agent") == me {
         store::kv(&ctx.config, "task")
@@ -818,13 +565,64 @@ fn post(ctx: &Ctx, a: &Args, to: &str, kind: Kind, re: Option<&Message>) -> Resu
                 eprintln!("{to} has read it");
                 continue;
             }
-            match wake::wake(&ctx.store, to, None, util::env_u64("OWL_WAKE_GAP", 120)) {
-                Ok(how) => eprintln!("{how}"),
-                Err(e) => eprintln!("owl: saved {id}, but {to} was not woken: {e}"),
+            if ctx.store.listening(to) {
+                eprintln!("{to} is listening");
+                continue;
             }
+            if to == POSTMASTER {
+                eprintln!("kept for the maintainer, who reads it with `owl postmaster inbox`");
+                continue;
+            }
+            notify(&ctx.store, to, &id);
         }
     }
     Ok(0)
+}
+
+/// Tell a recipient that is not listening. Its record may hold a `notify`
+/// line: owl arguments that an add-on wrote there, which owl runs as
+/// itself without knowing what they do. With none, the mail waits in the
+/// mailbox, and the sender is told so.
+fn notify(store: &Store, to: &str, id: &str) {
+    let hook = store.get(to, "notify");
+    if hook.is_empty() {
+        let last = match store.last_beat(to) {
+            0 => "never".to_string(),
+            beat => util::iso(beat),
+        };
+        eprintln!(
+            "owl: saved {id}, but {to} was not woken: nothing listens for it (last: {last}). Do not \
+             resend: `owl status {id}` says when it is read. {to} listens again with `owl watch` or \
+             `owl inbox -w`."
+        );
+        return;
+    }
+    let root = store
+        .root
+        .as_ref()
+        .map(|r| r.to_string_lossy().into_owned());
+    let ran = env::current_exe().and_then(|owl| {
+        Command::new(owl)
+            .args(root.iter().flat_map(|r| ["--root", r.as_str()]))
+            .args(hook.split_whitespace())
+            .stdin(Stdio::null())
+            .output()
+    });
+    match ran {
+        Ok(out) => {
+            let said = [out.stdout, out.stderr].concat();
+            let said = String::from_utf8_lossy(&said);
+            if out.status.success() {
+                eprintln!("{}", said.trim_end());
+            } else {
+                eprintln!(
+                    "owl: saved {id}, but {to} was not woken: {}",
+                    said.trim_end()
+                );
+            }
+        }
+        Err(e) => eprintln!("owl: saved {id}, but the wake-up of {to} could not run: {e}"),
+    }
 }
 
 /// How long a wait blocks: `--timeout`, else `$OWL_WAIT`, else what the
@@ -861,9 +659,14 @@ fn inbox(ctx: &Ctx, a: &Args) -> Result<u8> {
         }
     }
     for m in ctx.store.unread(me) {
-        // The short id comes first: it is what `owl reply` takes.
-        out!("==> {} {} from {}", m.short(), m.kind, m.from);
-        out!("{}", m.raw.trim_end_matches('\n'));
+        // The file is whole mail; a reader wants the letter. --full shows
+        // the file itself, with every header.
+        if a.flag("--full") {
+            let head = format!("==> {} {} from {}", m.short(), m.kind, m.from);
+            out!("{head}\n{}\n", m.raw.trim_end_matches('\n'));
+        } else {
+            out!("{}", show(&ctx.store, &m));
+        }
         if !a.flag("--peek") {
             ctx.store.mark_read(&m)?;
         }
@@ -874,6 +677,59 @@ fn inbox(ctx: &Ctx, a: &Args) -> Result<u8> {
 /// Report new unread mail: one line per batch, each message once. `once`
 /// returns at the first batch (`owl wait`). Every tick writes the watch
 /// heartbeat, which is how others know this agent can be woken.
+/// A message as it is shown: one line in the shape of a commit's first
+/// line, `kind(task): first line of the text`, after brackets that say
+/// who sent it, how long ago, its short id (what `owl reply` takes) and,
+/// for a broadcast, the address. Then only what applies: for a reply, who
+/// wrote what it answers and that message's first line; pointers; the
+/// rest of the text, quoted. A one-line message is one line.
+fn show(store: &Store, m: &Message) -> String {
+    let age = util::age(util::now().saturating_sub(util::mtime_secs(&m.path)));
+    let mut text = format!("[ {} ][ {age} ago ][ {} ]", m.from, m.short());
+    if m.addr != m.to {
+        text += &format!("[ to {} ]", m.addr);
+    }
+    let scope = if m.task.is_empty() {
+        String::new()
+    } else {
+        format!("({})", m.task)
+    };
+    let body = m.body().trim_end_matches('\n');
+    let mut lines = body.lines();
+    text += &format!(
+        " {}{scope}: {}",
+        m.kind,
+        lines.next().unwrap_or("").trim_end()
+    );
+    if !m.re.is_empty() {
+        text += &match store.find(&m.re).first() {
+            Some(asked) => {
+                let first = asked
+                    .body()
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim();
+                let cut: String = first.chars().take(72).collect();
+                let more = if cut.len() < first.len() { "..." } else { "" };
+                format!("\nre {}: {cut}{more}", asked.from)
+            }
+            // The answered message is gone; its id is what is left.
+            None => format!("\nre {}", m.re.get(..8).unwrap_or(&m.re)),
+        };
+    }
+    let refs = m.header("X-Owl-Refs");
+    if !refs.is_empty() {
+        text += &format!("\nrefs {refs}");
+    }
+    // The blank line after the first one only parts the point from the
+    // details; it is not shown.
+    for line in lines.skip_while(|l| l.trim().is_empty()) {
+        text += format!("\n> {line}").trim_end();
+    }
+    text
+}
+
 /// What a watch does when mail has come.
 #[derive(PartialEq)]
 enum Watch {
@@ -941,7 +797,7 @@ fn status(store: &Store, me: Option<(&str, &str)>) -> Result<u8> {
         }
         Some((me, from)) => {
             let get = |key: &str| store.get(me, key);
-            out!("agent   {me} (from {from}): {}", get("kind"));
+            out!("agent   {me} (from {from})");
             let unread = store.unread(me).len();
             out!(
                 "unread  {unread}{}",
@@ -962,40 +818,14 @@ fn status(store: &Store, me: Option<(&str, &str)>) -> Result<u8> {
                 } else {
                     util::iso(beat)
                 };
-                let then = match get("wake").as_str() {
-                    "codex-queue" if get("thread").is_empty() => format!(
-                        "and no Codex thread is recorded: run `owl init {me} --kind codex` inside the session"
-                    ),
-                    "codex-queue" => "senders fall back to `codex queue`".to_string(),
-                    "tmux" if !wake::is_epoch(&get("epoch")) => {
-                        "and the handshake of `owl lane start` has not finished".to_string()
-                    }
-                    "tmux" => "senders fall back to a wake-up typed into its pane".to_string(),
-                    _ => "mail waits until `owl watch` (under Monitor) or `owl inbox -w` runs"
-                        .to_string(),
+                let then = if get("notify").is_empty() {
+                    "mail waits until `owl watch` (under Monitor) or `owl inbox -w` runs"
+                } else {
+                    "senders then run its wake-up hook"
                 };
                 out!("listen  no: nothing listens for {me} (last: {last}); {then}");
             }
-            for lane in store.agents() {
-                let r = store.record(&lane);
-                let get = |key: &str| store::kv(&r, key);
-                if get("lead") == me && get("state") != "stopped" {
-                    let health = Some(get("health")).filter(|h| !h.is_empty()).unwrap_or("-");
-                    out!(
-                        "lane    {lane}: {} (health {health}), task {}, {} unread",
-                        get("state"),
-                        get("task"),
-                        store.unread(&lane).len()
-                    );
-                }
-            }
         }
-    }
-    let pid = fs::read_to_string(store.state.join("super.pid")).unwrap_or_default();
-    if !pid.trim().is_empty() && Path::new("/proc").join(pid.trim()).exists() {
-        out!("super   running (pid {})", pid.trim());
-    } else {
-        out!("super   not running (a lane start launches it)");
     }
     Ok(0)
 }
@@ -1065,7 +895,7 @@ fn log(store: &Store, a: &Args) -> Result<u8> {
     }
 }
 
-/// Who is here. A stopped or failed lane is gone, and so is an agent that
+/// Who is here. A stopped or failed agent is gone, and so is one that
 /// listens for its own mail but has not for an hour and has none unread;
 /// `all` lists them too.
 fn list(store: &Store, all: bool) -> Result<u8> {
@@ -1081,14 +911,16 @@ fn list(store: &Store, all: bool) -> Result<u8> {
                 .filter(|v| !v.is_empty())
                 .unwrap_or("-")
         };
+        let kind = Some(store::kv(&r, "kind"))
+            .filter(|k| !k.is_empty())
+            .unwrap_or("agent");
         let seen = match unseen(store, &name) {
             None => String::new(),
             Some(None) => " seen=never".to_string(),
             Some(Some(age)) => format!(" seen={}", util::age(age)),
         };
         out!(
-            "{name}  {} state={} lead={} task={} unread={}{seen}",
-            get("kind"),
+            "{name}  {kind} state={} lead={} task={} unread={}{seen}",
             get("state"),
             get("lead"),
             get("task"),
@@ -1101,49 +933,28 @@ fn list(store: &Store, all: bool) -> Result<u8> {
     Ok(0)
 }
 
-/// Forget an agent: its record and its mailbox. A lane that still runs
-/// is stopped first, by its lead.
+/// Forget an agent: its record and its mailbox. One that still runs is
+/// stopped first, by whoever started it.
 fn remove(store: &Store, name: &str) -> Result<()> {
     store::check_name("agent", name)?;
     if !store.registered(name) && !store.has_inbox(name) {
         return Err(Error::Usage(format!("unknown agent: {name}")));
     }
-    // Only a lane has a state; one started without tmux is owned by a human.
-    if !matches!(store.get(name, "state").as_str(), "" | "stopped" | "failed") {
+    // A state is kept by whoever runs the agent; while it runs, it stays.
+    let state = store.get(name, "state");
+    if !matches!(state.as_str(), "" | "stopped" | "failed") {
         return Err(Error::Usage(format!(
-            "{name} is a lane that still runs: `owl lane stop {name}` first"
+            "{name} still runs (state {state}): stop it first"
         )));
     }
     Ok(store.remove(name)?)
 }
 
 fn agent(store: &Store, a: &Args) -> Result<u8> {
-    let verb = a.pos(0, "an agent command: ls, add, set, get, rm or thread")?;
+    let verb = a.pos(0, "an agent command: ls, add, set, get or rm")?;
     if verb == "ls" {
         a.at_most(1)?;
         return list(store, a.flag("-a"));
-    }
-    if verb == "thread" {
-        a.at_most(3)?;
-        let cwd = a.pos(1, "<cwd>")?;
-        let cwd =
-            fs::canonicalize(cwd).map_err(|_| Error::Usage(format!("no such directory: {cwd}")))?;
-        let since = match a.pos.get(2) {
-            Some(s) => s
-                .parse()
-                .map_err(|_| Error::Syntax(format!("bad <since>: {s}")))?,
-            // A live session keeps writing its rollout, so a day is plenty.
-            None => util::now().saturating_sub(86_400),
-        };
-        let home =
-            env::var_os("CODEX_HOME").map_or_else(|| util::home().join(".codex"), PathBuf::from);
-        return match lane::thread(&home, &cwd, since) {
-            Some(id) => {
-                out!("{id}");
-                Ok(0)
-            }
-            None => Ok(1),
-        };
     }
     let name = a.pos(1, "<name>")?;
     store::check_name("agent", name)?;
@@ -1186,94 +997,6 @@ fn agent(store: &Store, a: &Args) -> Result<u8> {
             remove(store, name)?;
         }
         other => return Err(Error::Syntax(format!("unknown agent command: {other}"))),
-    }
-    Ok(0)
-}
-
-fn lane(ctx: &Ctx, a: &Args) -> Result<u8> {
-    match a.pos(0, "a lane command: start or stop")? {
-        "start" => {
-            a.at_most(5)?;
-            let lead = match a.value("--lead") {
-                Some(lead) => lead,
-                None => ctx.me()?,
-            };
-            // Without a name the lane is called <repo>-<worktree>-<task>.
-            let named = a.pos.len() == 5;
-            let first = if named { 2 } else { 1 };
-            let (worktree, task) = (a.pos(first, "<worktree>")?, a.pos(first + 1, "<task>")?);
-            let name = if named {
-                a.pos[1].clone()
-            } else {
-                lane::default_name(Path::new(worktree), task)
-            };
-            if !named && store::check_name("agent", &name).is_err() {
-                return Err(Error::Usage(format!(
-                    "no name can be made from {worktree}: give one before the worktree"
-                )));
-            }
-            check_free(&name)?;
-            let started = lane::start(
-                &ctx.store,
-                &lane::Start {
-                    name: &name,
-                    worktree,
-                    task,
-                    brief: a.pos(first + 2, "<brief>")?,
-                    lead,
-                    kind: a.value("--kind").unwrap_or("codex"),
-                    trust: a.flag("--trust"),
-                    codex_home: a.value("--codex-home"),
-                    no_tmux: a.flag("--no-tmux"),
-                },
-            )?;
-            out!("{started}");
-        }
-        "stop" => {
-            a.at_most(2)?;
-            let name = a.pos(1, "<name>")?;
-            store::check_name("agent", name)?;
-            for line in lane::stop(&ctx.store, name) {
-                out!("{line}");
-            }
-        }
-        other => return Err(Error::Syntax(format!("unknown lane command: {other}"))),
-    }
-    Ok(0)
-}
-
-fn codex_cmd(a: &Args) -> Result<u8> {
-    let home = PathBuf::from(a.pos(0, "<codex home>")?);
-    match (
-        a.pos(1, "a codex command: loaded, info, stop or others")?,
-        a.pos.len(),
-    ) {
-        ("loaded", 2) => {
-            for id in codex::Server::connect(&home)?.loaded()? {
-                out!("{id}");
-            }
-        }
-        ("info", 3) => {
-            let t = codex::Server::connect(&home)?.info(&a.pos[2])?;
-            out!(
-                "{} {} {} {}",
-                t.cwd,
-                t.parent.as_deref().unwrap_or("-"),
-                t.status,
-                t.queued()
-            );
-        }
-        ("stop", 3) => {
-            for line in codex::stop(&home, &a.pos[2])? {
-                out!("{line}");
-            }
-        }
-        ("others", 4) => {
-            for o in codex::others(&home, Path::new(&a.pos[2]), &a.pos[3])? {
-                out!("{} {} {}", o.id, o.status, o.queued);
-            }
-        }
-        (verb, _) => return Err(Error::Syntax(format!("bad codex command: {verb}"))),
     }
     Ok(0)
 }

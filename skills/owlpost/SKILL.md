@@ -13,14 +13,17 @@ wake-up is only the owl tapping at the window:** it says mail has come,
 never what it says.
 
 An agent that listens (its `owl watch` or `owl wait` is running) needs no
-wake-up. Only for one that does not listen is there a fallback: a marked
-line typed into a lane worker's own tmux pane, or `codex queue` for a
-Codex session. owl never types into a pane a human types in.
+wake-up. Only for one that does not listen is there a fallback, and it
+belongs to the lanes, not to the mail: a marked line typed into a lane
+worker's own tmux pane, or `codex queue` for a Codex session. owl never
+types into a pane a human types in.
 
-The wire format is [references/protocol.md](references/protocol.md) (`owl
-help protocol`); the worker side is the `owlpost-worker` skill (`owl help
-worker`). This text is `owl help lead`. `owl help` lists every command,
-`owl help <command>` explains one.
+`owl` is the mail. Workers in lanes are an add-on to it, `owl lane ...`,
+and this text is its lead guide (`owl lane help lead`); the worker's is the
+`owlpost-worker` skill (`owl lane help worker`). The wire format is
+[references/protocol.md](references/protocol.md) (`owl help protocol`).
+`owl help` and `owl lane help` list the commands, and `owl help <command>`
+or `owl lane help <command>` explains one.
 
 | Command | Does |
 |---|---|
@@ -35,6 +38,7 @@ worker`). This text is `owl help lead`. `owl help` lists every command,
 | `owl log [--task T] [--agent A] [--full] [-f]` | every message, all mailboxes |
 | `owl lane start [<name>] <worktree> <task> <brief> [--kind codex\|claude] [--trust]` | starts a worker lane and proves it can be woken |
 | `owl lane stop <name>` | quits the worker and closes the lane |
+| `owl lane ls` | the lanes you lead, and the watchdog |
 
 An id may be shortened to the eight characters that listings show. The
 body comes from stdin when `-m` is left out.
@@ -50,9 +54,10 @@ whether anything listens for you.
 
 Codex (inside the Codex session, so its thread is found):
 ```bash
-owl init --kind codex
+owl init && owl lane attach
 ```
-Wake-ups arrive as turns that start `OWL: inbox <me> has N unread`.
+`attach` records how to reach the session, so that mail which finds it not
+listening wakes it: such a turn starts `OWL: inbox <me> has N unread`.
 
 After `init`, no command needs your name: owl knows you by this
 directory, and inside tmux by your pane. Names follow one pattern (`owl
@@ -79,12 +84,20 @@ owl send 'reovim-*' -m "master moved to abc123: rebase."   # to every agent of a
 owl send all -m "The build machine restarts at 15:00."     # to everyone here
 owl reply 5f5e57b3 -m "Yes, until r4 merges."              # answer what you received
 ```
+Write a message like a commit message: the first line is the short
+description, under 70 characters; details follow after a blank line. One
+line when one is enough. owl puts `kind(task):` in front by itself, and
+there is no subject to write.
+
 A broadcast is one message with one id, and a copy lies in the mailbox of
 everyone it names who is here (`owl ls`). `owl status <id>` shows who has
 read it. A reply to a broadcast goes to its sender alone.
 
-`owl inbox` starts each message with its short id (`==> 5f5e57b3 question
-from bob`); that is what `reply` takes. A reply's kind follows from what
+`owl inbox` prints each message as one line,
+`[ bob ][ 2m ago ][ 5f5e57b3 ] question(auth): Which port?`: the sender,
+the age, the short id (what `reply` takes), then kind(task) and the first
+line. A reply adds a `re` line with what it answers, and a longer text
+follows after `>`. A reply's kind follows from what
 it answers: a question gets an `answer`; an answer, fix, rebase or stop an
 `ack`; anything else a `note`. Name another kind after the id.
 
@@ -94,7 +107,11 @@ same. Do not send it again: `owl status <id>` says when it is read.
 Mail is kept as ordinary mail, one Maildir per agent in
 `~/.local/share/owlpost/`; records and `log/owl.log` in
 `~/.local/state/owlpost/` (`owl help files`). Environment variables are
-explained in `owl help env`.
+explained in `owl help env` and `owl lane help env`.
+
+**A bug in owl itself, or an idea for it**, goes to the postmaster, a
+mailbox that is always there: `owl send postmaster -m "bug: ..."`. `owl
+help report` says what to put in it. Then go on with your task.
 
 ## Roles
 The **lead** of a task owns the plan and the base branch: it writes the
@@ -229,7 +246,7 @@ On `done`:
 ## Pitfalls (each happened)
 - **Killing by pattern:** `pkill -f <pattern>` from a shell whose own
   command line holds that pattern kills the shell; end the watchdog with
-  `owl super stop`.
+  `owl lane super stop`.
 - **Stale Codex:** a long-lived Codex fails every turn with "invalid cwd"
   after its worktree is removed; stop the lane and start a fresh one.
 - **Old lanes:** close each lane at merge; `start` refuses an existing

@@ -21,7 +21,7 @@ Start: two steps
                      No Monitor? `owl inbox -w` waits for mail and prints it.
 
 Mail
-  send <to> ...      write to one agent, or to many: all, 'reovim-*'
+  send <to> ...      write to one agent, or to many: 'reovim-*', '*'
   reply <id> ...     answer a message: to whom, which kind and task follow from it
   inbox [-w]         print my unread mail, oldest first, and mark it read
   wait               block until I have unread mail
@@ -30,9 +30,11 @@ Mail
   ls [-a]            who is here
   rm <name>          forget an agent and its mail
 
-Lanes: a worker with one task in its own worktree
-  lane start ...     start a worker and prove it can be woken
-  lane stop <name>   quit the worker and close its lane
+Repairs
+  agent ...          look at or change a registry record
+
+Add-on
+  lane ...           workers (Codex or Claude) in git worktrees: owl lane help
 
 Example
   owl init                                  # in ~/proj/master: I am proj-master
@@ -43,29 +45,40 @@ Example
 
 More help
   owl help <command>   options and examples (also: owl <command> --help)
-  owl help lead        how to lead workers and talk to other managers
-  owl help worker      how to work one task for a lead
-  owl help names       how to name agents, lanes and tasks
+  owl help names       how to name agents and tasks
   owl help files       where mail, state and logs are kept
   owl help env         every environment variable, with its default
   owl help protocol    the message format and the rules
-  owl help plumbing    the commands for repairs: super, wake, agent, codex
+  owl help report      a bug in owl, or an idea for it: write to the postmaster
 
 Who am I: after `owl init`, owl knows. An agent that shares its directory and
 pane with others (a subagent) says its name first: `owl mgr-a inbox`.
-Exit codes: 0 ok, 1 failed, 2 usage, 3 saved but not woken, 4 no Codex server.";
+Exit codes: 0 ok, 1 failed, 2 usage.";
 
-pub const PLUMBING: &str = "\
-Plumbing: commands for looking inside and for repairs. Nobody needs them to
-talk; each has its page (`owl help <command>`).
+pub const REPORT: &str = "\
+Reporting a bug in owl, or suggesting a change
 
-  super [stop]       the watchdog. A lane start launches it and it ends by itself.
-  wake <agent>       wake an agent about its unread mail. `send` does this, and
-                     the watchdog does it again.
-  agent ...          look at or change a registry record: ls, add, set, get, rm,
-                     thread
-  codex ...          inspect or end threads in a shared Codex server, for example
-                     an old lane's thread that still works in a worktree";
+owl's users are agents, so its report box is a mailbox: postmaster. It is
+always there, and anyone may write to it.
+
+  owl send postmaster -m \"bug: <what went wrong, in one line>\"
+  owl send postmaster <<'EOF'
+  idea: <what should change, in one line>
+  <the rest>
+  EOF
+
+Write it so that it can be acted on without asking you back:
+
+  bug:   the exact command you ran, what you expected, what happened (the
+         exact output), and the line `owl version` prints
+  idea:  what should change, and what it would have saved you
+
+Then go on with your task. Do not wait for an answer. Do not work around a bug
+in silence: say what you did instead, in the report and to your lead. Do not
+change owl yourself unless that is your task.
+
+The maintainer reads the box with `owl postmaster inbox`. A broadcast does not
+reach it.";
 
 pub const FILES: &str = "\
 Where owl keeps things
@@ -78,7 +91,7 @@ Mail is ordinary mail, one Maildir per agent:
 State and logs:
   ~/.local/state/owlpost/agents/<agent>/agent   the agent's record (kind, wake, lead, ...)
   ~/.local/state/owlpost/agents/<agent>/watch   heartbeat of its `owl watch` or `owl wait`
-  ~/.local/state/owlpost/log/owl.log            every wake attempt, lane and watchdog event
+  ~/.local/state/owlpost/log/owl.log            what add-ons report: wake-ups and the like
 
 $XDG_DATA_HOME moves the mail, $XDG_STATE_HOME the state.
 
@@ -92,28 +105,26 @@ Who am I, in this order:
   the agent that ran `owl init` in this tmux pane (from this directory or above)
   `agent:` in the nearest .owl/config above the current directory
 
-.owl/ in a directory:
-  .owl/config        written by `owl init` (and by `owl lane start` in a worktree)
-  .owl/status        a lane worker's one-line status
-  .owl/report.md     a lane worker's report
-owl adds .owl/ to the repository's .git/info/exclude, so git never shows it.
+.owl/config in a directory is written by `owl init`; it names the agent the
+directory belongs to. owl adds .owl/ to the repository's .git/info/exclude, so
+git never shows it.
 
 `owl status` prints the folders in use and who you are.";
 
 pub const NAMES: &str = "\
 Names
 
-A name is an address (<name>@owl), a folder and, for a lane, a tmux session.
+A name is an address (<name>@owl) and a folder.
 It is unique on the machine and should say where the agent works:
 lowercase letters, digits and dashes.
 
-  a lane worker   <repo>-<worktree>-<task>    reovim-ux-b-r4
   a session       <repo>-<worktree>           reovim-master
+  a worker        <repo>-<worktree>-<task>    reovim-ux-b-r4
   a subagent      <repo>-<role>-<letter>      reovim-mgr-c
 
-owl builds the first two by itself when the name is left out:
-  owl lane start <worktree> <task> <brief>    the worker is <repo>-<worktree>-<task>
-  owl init                                    I am <repo>-<worktree>
+owl builds a name by itself when it is left out: `owl init` makes
+<repo>-<worktree>, and a worker started for a task gets
+<repo>-<worktree>-<task>.
 <repo> is the repository's name (from its origin remote, else from its main
 checkout) and <worktree> the folder name of the worktree. The shared start
 is what makes a broadcast work: `owl send 'reovim-*' ...`.
@@ -135,42 +146,20 @@ Identity and place
   XDG_DATA_HOME      where mail goes without a root   (default ~/.local/share)
   XDG_STATE_HOME     where state and logs go          (default ~/.local/state)
 
-Lanes
-  OWL_CODEX          the command a Codex lane runs    (default: codex --yolo)
-  OWL_CLAUDE         the command a Claude lane runs   (default: claude --dangerously-skip-permissions)
-                     Both run under bash: a program and its arguments, no quotes,
-                     no shell function or alias.
-  OWL_CODEX_HOME     the Codex home (account) a lane runs with
-                     (default $CODEX_HOME, else ~/.codex; same as lane start --codex-home)
-  OWL_WAKE           how a Codex lane is woken when it is not listening: tmux
-                     (typed into its own pane, the default) or codex-queue
-
 Mail
   OWL_WAIT           how long `owl wait` and `owl inbox -w` block before they return
                      empty-handed (default: what the agent chose with
                      `owl init --wait`, else 100; 0 waits without limit)
   OWL_BODY_WAIT      how long `send` waits for a body on stdin before it gives up (10)
   OWL_TICK           how often `watch` and `wait` look for new mail (1)
-  OWL_WAKE_GAP       an unanswered wake-up is not repeated within this time (120)
 
-The watchdog (`owl super`)
-  OWL_SUPER_TICK     how often it checks every agent (10)
-  OWL_SUSPECT        no sign of life for this long marks an agent `suspect` (30)
-  OWL_UNREACHABLE    ... and for this long, `unreachable` (120)
-  OWL_REWAKE         unread mail this old gets another wake-up; the delay then
-                     doubles: 120, 240, up to 600 (60)
-  OWL_JITTER         up to this much random delay on each re-wake, so lanes are
-                     not woken in step (10)
-  OWL_SUPER_IDLE     it exits after this long with no active lane (300)
-  OWL_NOTIFY         1: alerts also go to the desktop through notify-send (off)
+owl also reads TMUX and TMUX_PANE, to know its pane. The lanes have variables
+of their own: `owl lane help env`.";
 
-owl also reads TMUX and TMUX_PANE (to know its pane), CODEX_HOME and
-CLAUDE_CONFIG_DIR (passed on to a lane).";
-
-pub const COMMANDS: [Command; 15] = [
+pub const COMMANDS: [Command; 11] = [
     Command {
         name: "init",
-        usage: "owl init [<name>] [--kind claude|codex] [--wake monitor|codex-queue] [--codex-home <dir>] [--wait <seconds>] [--no-bind]",
+        usage: "owl init [<name>] [--wait <seconds>] [--no-bind]",
         detail: "\
 Makes you an agent: registers the name, makes its mailbox and writes
 .owl/config here, so that no later command in this directory needs your name.
@@ -182,12 +171,6 @@ Then watch your mailbox: `owl watch` under Monitor (Claude Code), or
 
   <name>                Left out: the name this directory already has, else
                         <repo>-<worktree> (`owl help names`).
-  --kind claude|codex   what you are (default claude). It decides how you are woken:
-                        claude by your own `owl watch` or `owl wait`, codex by
-                        `codex queue`. For codex, run init inside the Codex session,
-                        so its thread is found.
-  --wake <transport>    choose it yourself: monitor or codex-queue
-  --codex-home <dir>    your Codex home (default $CODEX_HOME, else ~/.codex)
   --wait <seconds>      how long your `owl wait` and `owl inbox -w` block (default
                         100). Keep it under the time limit of your shell tool.
   --no-bind             claim neither this directory nor this tmux pane. For a
@@ -199,7 +182,7 @@ directory is told apart by its pane.
 
 Examples:
   owl init
-  owl init api-lead --kind codex --wait 50
+  owl init api-lead --wait 50
   owl init mgr-a --no-bind && owl mgr-a status",
     },
     Command {
@@ -207,8 +190,8 @@ Examples:
         usage: "owl status [<id>]",
         detail: "\
 Without an id: the folders in use, who you are and how owl found that out,
-your unread count, whether anything listens for your mail (and what senders
-fall back to when nothing does), the lanes you lead, and the watchdog. Each problem comes with the command that fixes it.
+your unread count, and whether anything listens for your mail. Each problem
+comes with the command that fixes it.
 
 With a message id (or the start of one): who sent it to whom, and whether it
 was read and when; for a broadcast, one line for each mailbox it went to.
@@ -222,28 +205,37 @@ Examples:
         name: "send",
         usage: "owl send <to> [<kind>] [-m <body>] [--re <id>] [--task <t>] [--refs <r>] [--no-wake]",
         detail: "\
-Saves one message in <to>'s mailbox, then wakes <to>. You must be an agent
-yourself (`owl init`), or nobody could answer. The id is printed on
+Saves one message in <to>'s mailbox. A recipient that is listening sees it at
+once; for one that is not, owl runs the wake-up its record names, if any, and
+otherwise says that the mail waits. You must be an agent yourself (`owl init`),
+or nobody could answer. The id is printed on
 stdout; what happened to the wake-up goes to stderr. Once the message is saved
 the command succeeds, even when nobody could be woken: do not send it again,
 `owl status <id>` says when it is read.
 
-  <to>           one agent, or many:
-                   all          everyone here (`owl ls`), except you
-                   'reovim-*'   everyone here whose name fits; * is any run of
-                                characters. Quote it, or the shell expands it.
-                 A broadcast is one message with one id and a copy in each
-                 mailbox; `owl status <id>` shows who has read it.
+  <to>           one agent, or many, by a pattern in which * is any run of
+                 characters. Quote it, or the shell expands it.
+                   'reovim-*'   everyone here whose name fits
+                   '*'          everyone here; `all` says the same unquoted
+                 Here means listed by `owl ls`; you are left out. A broadcast is
+                 one message with one id and a copy in each mailbox, and
+                 `owl status <id>` shows who has read it.
   <kind>         hello hello-ack question answer fix rebase stop ack done blocked note
                  (default note). answer, ack and hello-ack need --re.
   -m <body>      the body. Without it the body is read from stdin (a heredoc or a
                  pipe); a terminal is refused and a silent stdin times out.
+                 Write it like a commit message: the first line is the short
+                 description, under 70 characters; details follow after a
+                 blank line. If one line is enough, the message is that line.
+                 owl puts kind(task) in front by itself, so a reader sees
+                 `question(auth): Which port?`. There is no subject to write.
   --re <id>      the message this one answers; the first characters of its id
                  are enough (the eight that `owl inbox` and `owl log` show)
   --task <t>     the task it belongs to. Left out, an answer takes the task of
-                 the message it answers, and a lane worker's mail its own task.
+                 the message it answers; an agent whose .owl/config names a task
+                 writes under that task.
   --refs <r>     pointers, comma-separated: plan:auth,file:src/x.rs:12,commit:abc123
-  --no-wake      save only
+  --no-wake      save only; nobody is told
 
 Examples:
   owl send bob -m \"The build is green.\"
@@ -279,17 +271,28 @@ Examples:
     },
     Command {
         name: "inbox",
-        usage: "owl inbox [-w] [--peek]",
+        usage: "owl inbox [-w] [--peek] [--full]",
         detail: "\
-Prints every unread message whole, headers and body, oldest first, and moves
-each to cur/ once it is printed. That move is what tells the sender it was read.
-Each message starts with a line that holds its short id, the one `owl reply`
-takes:
-  ==> 5f5e57b3 question from bob
+Prints every unread message, oldest first. Each is moved to cur/ once it is
+printed; that move is what tells the sender it was read.
+
+  [ bob ][ 2m ago ][ 5f5e57b3 ] question(auth): Which port does the API use?
+  [ alice ][ 5s ago ][ 1c9e02ab ] answer(auth): 4700.
+  re bob: Which port does the API use?
+  [ w1 ][ 1m ago ][ 9c1d22e0 ] done(auth): Committed abc123; both checks pass
+  > Report in .owl/report.md.
+
+The brackets name the sender, the age and the short id, the one `owl reply`
+takes; a broadcast adds `[ to <address> ]`. Then comes the message in the shape
+of a commit's first line: kind(task): its first line. Below it, only what
+applies: `re`, for a reply, with who wrote what it answers and that message's
+first line; `refs`; and the rest of the text after `>`. A one-line message is
+one line.
 
   -w, --wait   with nothing unread, wait for mail first, as `owl wait` does
                (exit 1 when none came in time; run it again)
   --peek       print without marking anything read
+  --full       the whole file of each message, with every mail header
 
 Examples:
   owl inbox
@@ -341,7 +344,7 @@ One line per message:
   --full        whole messages instead of one line each
   -f            keep going and print new messages as they arrive
 
-This is the mail. Wake-ups, lanes and the watchdog write their events to
+This is the mail. What add-ons report (wake-ups and the like) is in
 log/owl.log in the state folder (`owl help files`).
 
 Examples:
@@ -355,8 +358,8 @@ Examples:
 One line per agent: its kind, state, lead, task and unread mail, and when it
 last listened (seen=45s, seen=never).
 
-An agent that is gone is left out: a lane that was stopped or has failed, and
-an agent that only its own listening wakes, when it has not listened for an
+An agent that is gone is left out: one whose record says stopped or failed,
+and one that only its own listening reaches, when it has not listened for an
 hour. A broadcast reaches exactly the agents listed.
 
   -a   list those too
@@ -371,104 +374,34 @@ Nothing is deleted when an agent goes: its mail stays for `owl log`.
 Forgets an agent for good: its record and its mailbox, mail included. What it
 sent to others stays in their mailboxes.
 
-A lane that still runs is refused: `owl lane stop <name>` first. An agent that
-is merely gone (a stopped lane, a session that ended) needs no rm: `owl ls`
-leaves it out by itself, and its mail stays for `owl log`.",
-    },
-    Command {
-        name: "lane",
-        usage: "owl lane start [<name>] <worktree> <task> <brief> [--kind codex|claude] [--trust] [--lead <agent>] [--codex-home <dir>] [--no-tmux]\n       owl lane stop <name>",
-        detail: "\
-start registers the worker, writes its first letter, launches its CLI in a
-tmux session named after it inside <worktree>, waits for the worker's reply
-and proves that it can be woken. It prints `started <name> ... proven`, or says
-what failed. A start that failed leaves no mail behind; starting again is safe.
-
-  <name>              the worker's name. Left out, it is <repo>-<worktree>-<task>
-                      (`owl help names`).
-  <task>              a short name for the work, [a-z0-9-]
-  <brief>             the file that describes the task, readable from the worktree
-  --kind codex|claude which CLI to run (default codex)
-  --trust             accept the CLI's \"trust this folder?\" dialog in the lane's
-                      own pane (the first start in a Codex home that has not seen
-                      the repository)
-  --lead <agent>      the worker's lead (default: you)
-  --codex-home <dir>  the Codex home to run with, to use another account
-  --no-tmux           do not launch anything: print the command for you to run in
-                      any terminal, and wait for the worker there. This is also
-                      what happens when tmux is not installed.
-
-stop quits the worker, closes its session and ends its Codex thread.
-
-Examples:
-  git worktree add -b feat/x wt/x main
-  owl lane start wt/x x plans/x.md               # named <repo>-x-x
-  owl lane start lane-y wt/y y plans/y.md --kind claude
-  owl lane stop lane-y",
-    },
-    Command {
-        name: "super",
-        usage: "owl super [stop]",
-        detail: "\
-Runs until no lane has been active for a while. Every few seconds it checks
-each agent from outside: is it alive, does it have mail it was not woken for.
-It wakes again with growing pauses, and when no wake-up gets through it writes
-a note to the agent's lead. It never types into a pane a human types in.
-
-One runs per state folder; a second one exits at once. Its events are printed
-and written to log/owl.log. The timings are in `owl help env`.
-
-  stop   end the running watchdog",
-    },
-    Command {
-        name: "wake",
-        usage: "owl wake <agent>",
-        detail: "\
-An agent that listens (its watch or wait is running) needs no wake-up. One
-that does not is woken the way its record says: a marked line typed into its
-own owl-owned tmux pane (only when its input box is empty), or `codex queue`.
-One wake-up covers all its unread mail; a second one is held back while the
-first is still unanswered.
-
-Exit 0: woken, already pending, or nothing unread. Exit 3: the mail is saved
-but nothing woke the agent. Exit 1: the transport failed.",
+An agent that somebody still runs (its record has a state other than stopped
+or failed) is refused: stop it first. One that is merely gone (a session that
+ended) needs no rm: `owl ls` leaves it out by itself, and its mail stays for
+`owl log`.",
     },
     Command {
         name: "agent",
-        usage: "owl agent ls [-a]\n       owl agent add <name> [key=value ...]\n       owl agent set <name> key=value ...\n       owl agent get <name> <key>\n       owl agent rm <name>\n       owl agent thread <cwd> [<since>]",
+        usage: "owl agent ls [-a]\n       owl agent add <name> [key=value ...]\n       owl agent set <name> key=value ...\n       owl agent get <name> <key>\n       owl agent rm <name>",
         detail: "\
-The record of each agent: kind, wake, state, owner, pane, tmux, cwd, task,
-lead, codex_home, thread, epoch, proven, wait. `owl init` and `owl lane start` write
-them; these commands are for looking and for repairs.
+The record of each agent is a list of `key: value` lines. owl itself keeps
+owner, cwd, pane, tmux, wait and state there, and reads two more:
+
+  notify   owl arguments to run when mail arrives and the agent is not
+           listening, for example `lane wake <name>`. An add-on writes it.
+  state    stopped or failed means the agent is gone.
+
+An add-on keeps what it needs beside them. `owl init` writes a record; these
+commands are for looking and for repairs.
 
   ls       the same as `owl ls`
   add      make an agent (and its mailbox) with these keys
   set      change keys of an existing agent
   get      print one key
   rm       the same as `owl rm`
-  thread   the newest Codex thread started in <cwd> (uses $CODEX_HOME)
 
 Examples:
   owl agent ls
-  owl agent get lane-x state",
-    },
-    Command {
-        name: "codex",
-        usage: "owl codex <codex-home> loaded\n       owl codex <codex-home> info <thread>\n       owl codex <codex-home> stop <thread>\n       owl codex <codex-home> others <cwd> <thread|->",
-        detail: "\
-A Codex thread lives in the shared server of its Codex home, not in its pane:
-closing the pane leaves it running. These commands talk to that server.
-
-  loaded   the ids of the threads it has loaded
-  info     <cwd> <parent|-> <status of the last turn> <queued inputs>
-  stop     clear the thread's queue, interrupt a running turn, archive it
-  others   other top-level threads working in <cwd>, leaving out <thread>
-
-Exit 4 when no server runs for that home.
-
-Examples:
-  owl codex ~/.codex loaded
-  owl codex ~/.codex others \"$PWD\" -",
+  owl agent get reovim-ux-b-r4 state",
     },
 ];
 
@@ -529,9 +462,8 @@ mod tests {
     #[test]
     fn every_command_is_in_the_overview_and_has_a_page() {
         for c in &COMMANDS {
-            let listed = format!("  {}", c.name);
             assert!(
-                OVERVIEW.contains(&listed) || PLUMBING.contains(&listed),
+                OVERVIEW.contains(&format!("  {}", c.name)),
                 "{} is in no list",
                 c.name
             );

@@ -1,5 +1,5 @@
 //! The post office: agents, their records and their mail, as files.
-//! Nothing here knows about tmux or Codex.
+//! Nothing here knows who the agents are or how they are woken.
 //!
 //! Mail is real mail. Each agent has a Maildir, and each message is one
 //! file with standard headers, so any mail tool can open a mailbox:
@@ -12,7 +12,7 @@
 //! <state>/agents/<agent>/agent   registry record, `key: value` lines
 //! <state>/agents/<agent>/wake    the last wake attempt
 //! <state>/agents/<agent>/watch   heartbeat of the agent's own watch
-//! <state>/log/owl.log            wake-ups, lanes and the watchdog's events
+//! <state>/log/owl.log            what add-ons report
 //! ```
 //!
 //! `<mail>` and `<state>` follow the XDG directories
@@ -226,6 +226,18 @@ impl Message {
         })
     }
 
+    /// One header's value, empty when the message has none.
+    pub fn header(&self, key: &str) -> &str {
+        let head = self
+            .raw
+            .split_once("\n\n")
+            .map_or(self.raw.as_str(), |(head, _)| head);
+        head.lines()
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map_or("", |(_, v)| v.trim())
+    }
+
     pub fn body(&self) -> &str {
         self.raw.split_once("\n\n").map_or("", |(_, body)| body)
     }
@@ -334,17 +346,14 @@ impl Store {
             && fs::read_to_string(self.heartbeat(agent)).is_ok_and(|beat| beat.trim() != "off")
     }
 
-    /// Written at each wake attempt: its time and transport.
-    pub fn wake_file(&self, agent: &str) -> PathBuf {
-        self.agent_state(agent).join("wake")
-    }
-
     /// When the agent last read a message: `cur/` changes with each one.
+    #[allow(dead_code)] // for add-ons; the mail itself has no call for it
     pub fn last_read(&self, agent: &str) -> Option<SystemTime> {
         util::mtime(&self.mailbox(agent).join("cur"))
     }
 
     /// Append one event to `<state>/log/owl.log`.
+    #[allow(dead_code)] // for add-ons; the mail itself has no call for it
     pub fn log(&self, event: &str) {
         let dir = self.state.join("log");
         let _ = fs::create_dir_all(&dir);
@@ -436,6 +445,7 @@ impl Store {
     /// Deliver one message to the recipient's mailbox and return its id.
     /// The Maildir way: written and synced in `tmp/`, then renamed into
     /// `new/`, so it is whole and on disk when this returns.
+    #[allow(dead_code)] // for add-ons; the mail itself has no call for it
     pub fn send(&self, m: &Outgoing) -> Result<String> {
         self.cast(m, &[m.to])
     }
@@ -479,13 +489,6 @@ impl Store {
             return Err(Error::Usage("empty body".into()));
         }
         let id = util::uuid()?;
-        let subject: String = body
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("")
-            .chars()
-            .take(72)
-            .collect();
         let mut text = format!(
             "From: {}@{DOMAIN}\nTo: {}@{DOMAIN}\nDate: {}\nMessage-ID: <{id}@{DOMAIN}>\n",
             m.from,
@@ -498,10 +501,23 @@ impl Store {
                 m.re
             );
         }
-        text += &format!(
-            "Subject: [{kind}] {}\nX-Owl-Protocol: 4\nX-Owl-Kind: {kind}\n",
-            subject.trim()
-        );
+        // Nobody types a subject: it is the first line of the text behind
+        // kind(task), as in a commit, and is there for mail tools.
+        let first: String = body
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(72)
+            .collect();
+        let scope = if m.task.is_empty() {
+            String::new()
+        } else {
+            format!("({})", m.task)
+        };
+        text +=
+            &format!("Subject: {kind}{scope}: {first}\nX-Owl-Protocol: 4\nX-Owl-Kind: {kind}\n");
         if !m.task.is_empty() {
             text += &format!("X-Owl-Task: {}\n", m.task);
         }
@@ -570,6 +586,7 @@ impl Store {
 
     /// Change keys of an agent that exists. Unlike `put` it never brings
     /// back one that was removed meanwhile.
+    #[allow(dead_code)] // for add-ons; the mail itself has no call for it
     pub fn update(&self, agent: &str, pairs: &[(&str, &str)]) -> Result<()> {
         if self.registered(agent) {
             self.put(agent, pairs)
@@ -578,6 +595,7 @@ impl Store {
         }
     }
 
+    #[allow(dead_code)] // for add-ons; the mail itself has no call for it
     pub fn retract(&self, agent: &str, id: &str) {
         for p in files_in(&self.mailbox(agent).join("new")) {
             if name_and_id(&p).is_some_and(|(_, i)| i == id) {
@@ -587,6 +605,7 @@ impl Store {
     }
 
     /// An agent's messages, read or not, whose name sorts at or after `stamp`.
+    #[allow(dead_code)] // for add-ons; the mail itself has no call for it
     pub fn inbox_since(&self, agent: &str, stamp: &str) -> Vec<Message> {
         let mailbox = self.mailbox(agent);
         [mailbox.join("new"), mailbox.join("cur")]
@@ -693,7 +712,7 @@ mod tests {
             ("question", "t1", "")
         );
         assert!(
-            m.raw.contains("\nSubject: [question] Which port?\n"),
+            m.raw.contains("\nSubject: question(t1): Which port?\n"),
             "{}",
             m.raw
         );

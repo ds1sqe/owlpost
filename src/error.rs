@@ -13,21 +13,13 @@ pub enum Error {
     Usage(String),
     /// The command could not do its work: exit 1.
     Failed(String),
-    /// The Codex server refused a request: exit 1.
-    Rpc(String),
-    /// Mail is saved, but no wake-up reached the recipient: exit 3.
-    NotDelivered(String),
-    /// No shared Codex server runs for that home: exit 4.
-    NoServer,
 }
 
 impl Error {
     pub fn code(&self) -> u8 {
         match self {
             Error::Syntax(_) | Error::Usage(_) => 2,
-            Error::Failed(_) | Error::Rpc(_) => 1,
-            Error::NotDelivered(_) => 3,
-            Error::NoServer => 4,
+            Error::Failed(_) => 1,
         }
     }
 }
@@ -35,12 +27,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Error::Syntax(m)
-            | Error::Usage(m)
-            | Error::Failed(m)
-            | Error::Rpc(m)
-            | Error::NotDelivered(m) => f.write_str(m),
-            Error::NoServer => f.write_str("no shared Codex server for that home"),
+            Error::Syntax(m) | Error::Usage(m) | Error::Failed(m) => f.write_str(m),
         }
     }
 }

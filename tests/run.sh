@@ -13,7 +13,7 @@ export OWL_ROOT=$T/root
 cd "$T" || exit 1
 sessions=
 cleanup() {
-  for r in "$T/root" "$T/super" "$T/laneroot"; do OWL_ROOT=$r owl super stop >/dev/null 2>&1; done
+  for r in "$T/root" "$T/super" "$T/laneroot"; do OWL_ROOT=$r owl lane super stop >/dev/null 2>&1; done
   for s in $sessions; do tmux kill-session -t "=$s" 2>/dev/null; done
   rm -rf "$T"
 }
@@ -24,7 +24,7 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails
 M=$OWL_ROOT/mail; S=$OWL_ROOT/state
 owl agent add lead; owl agent add w1
 send() { local from=$1 to=$2 kind=$3; shift 3; owl --as "$from" send "$to" "$kind" --no-wake "$@"; }
-inbox() { local a=$1; shift; owl --as "$a" inbox "$@"; }
+inbox() { local a=$1; shift; owl --as "$a" inbox --full "$@"; }
 files() { ls "$OWL_ROOT/mail/$1/new" "$OWL_ROOT/mail/$1/cur" 2>/dev/null | grep -c -- -; }
 unread() { owl status "$1" | grep -q ": unread$"; }
 A() { owl agent "$@"; }
@@ -68,7 +68,7 @@ Second line.")
 f=$(ls "$M/w1/new")
 headers() { local file=$1 h; shift; for h in "$@"; do grep -q "^$h$" "$file" || return 1; done; }
 check "delivery goes through tmp/ into new/, named by time and id" '[ -z "$(ls "$M/w1/tmp")" ] && [[ $f =~ ^[0-9]{8}T[0-9]{6}\.[0-9]{9}-$id$ ]]'
-check "with standard mail headers" 'headers "$M/w1/new/$f" "From: lead@owl" "To: w1@owl" "Message-ID: <$id@owl>" "In-Reply-To: <$re@owl>" "Subject: \[answer\] Use 4700\." "X-Owl-Kind: answer" "X-Owl-Task: t1" "Date: [A-Z][a-z][a-z], [0-9][0-9] [A-Z][a-z][a-z] [0-9]* [0-9:]* +0000"'
+check "with standard mail headers" 'headers "$M/w1/new/$f" "From: lead@owl" "To: w1@owl" "Message-ID: <$id@owl>" "In-Reply-To: <$re@owl>" "Subject: answer(t1): Use 4700\." "X-Owl-Kind: answer" "X-Owl-Task: t1" "Date: [A-Z][a-z][a-z], [0-9][0-9] [A-Z][a-z][a-z] [0-9]* [0-9:]* +0000"'
 if command -v python3 >/dev/null; then
   # An independent reader of the convention: the standard library's Maildir.
   maildir() { python3 - "$M/w1" "$1" <<'PY'
@@ -78,9 +78,9 @@ m = [m for m in box if m["Message-ID"] == f"<{sys.argv[2]}@owl>"][0]
 print(len(box), m["From"], m["To"], m["Subject"], m.get_flags() or "-", m.get_subdir(), m.get_payload().strip().replace("\n", "|"))
 PY
   }
-  check "Python's Maildir reader opens the mailbox and the unread message" '[ "$(maildir "$id")" = "24 lead@owl w1@owl [answer] Use 4700. - new Use 4700.|Second line." ]'
+  check "Python's Maildir reader opens the mailbox and the unread message" '[ "$(maildir "$id")" = "24 lead@owl w1@owl answer(t1): Use 4700. - new Use 4700.|Second line." ]'
   inbox w1 >/dev/null
-  check "and sees it flagged seen, in cur/, once read" '[ "$(maildir "$id")" = "24 lead@owl w1@owl [answer] Use 4700. S cur Use 4700.|Second line." ]'
+  check "and sees it flagged seen, in cur/, once read" '[ "$(maildir "$id")" = "24 lead@owl w1@owl answer(t1): Use 4700. S cur Use 4700.|Second line." ]'
 else
   inbox w1 >/dev/null
 fi
@@ -126,7 +126,7 @@ check "agent ls lists it" 'A ls | grep -q "^w2  codex state="'
 # Wake: one queue call for a burst, again after a read; fake codex on PATH.
 mkdir -p "$T/bin"; log=$T/codex.log
 printf '#!/usr/bin/env bash\necho "CODEX_HOME=$CODEX_HOME $*" >> %q\n' "$log" > "$T/bin/codex"; chmod +x "$T/bin/codex"
-wake() { PATH=$T/bin:$PATH owl wake "$@"; }
+wake() { PATH=$T/bin:$PATH owl lane wake "$@"; }
 A set w2 codex_home=/h2
 check "nothing unread: no call" 'wake w2 >/dev/null && [ ! -e "$log" ]'
 m1=$(send lead w2 answer --re "$q" <<<"a1"); wake w2 >/dev/null
@@ -136,20 +136,23 @@ check "queue call names the thread and home" 'grep -q "^CODEX_HOME=/h2 queue --t
 inbox w2 >/dev/null; send lead w2 note <<<"n2" >/dev/null; wake w2 >/dev/null
 check "wakes again after a read" '[ "$(wc -l <"$log")" -eq 2 ]'
 inbox w2 >/dev/null
+out=$(PATH=$T/bin:$PATH owl --as lead send w2 -m "no hook yet" 2>&1 >/dev/null)
+check "the mail knows no wake-up of its own: without a hook it says the letter waits" '[ "$(wc -l <"$log")" -eq 2 ] && grep -q "was not woken: nothing listens for it" <<<"$out"'
+inbox w2 >/dev/null; A set w2 notify="lane wake w2"
 out=$(PATH=$T/bin:$PATH owl --as lead send w2 -m "woken by send" 2>&1 >/dev/null)
-check "send wakes the recipient by itself" '[ "$(wc -l <"$log")" -eq 3 ] && grep -q "codex queue t-2" <<<"$out"'
+check "with a hook in the recipient's record, send runs it" '[ "$(wc -l <"$log")" -eq 3 ] && grep -q "codex queue t-2" <<<"$out"'
 
 # A Monitor watch that stopped: the mail is saved, the sender is told what
 # is known, and can ask whether it was read without reading it.
 A add st kind=claude wake=monitor; touch -d "-60 sec" "$S/agents/st/watch"
 id=$(owl --as lead send st -m "are you there" 2>"$T/err"); rc=$?
 check "stale watch: send exits 0, prints the id, says saved and how to check" '[ $rc -eq 0 ] && [ ${#id} -eq 36 ] && grep -q "saved $id" "$T/err" && grep -q "owl status $id" "$T/err" && grep -q "Do not resend" "$T/err" && grep -q "owl watch" "$T/err"'
-owl wake st >/dev/null 2>&1; rc=$?
-check "owl wake on it keeps exit 3" '[ $rc -eq 3 ]'
+owl lane wake st >/dev/null 2>&1; rc=$?
+check "owl lane wake on it keeps exit 3" '[ $rc -eq 3 ]'
 check "status <id> says unread and leaves it unread" 'owl status "$id" | grep -q ": unread$" && [ "$(ls "$M/st/new" | wc -l)" -eq 1 ] && [ -z "$(ls "$M/st/cur")" ]'
 inbox st >/dev/null
 check "a read after the warning moves it to cur, once" '[ "$(ls "$M/st/cur")" = "$(ls "$M/st/cur" | grep -- "-$id:2,S$")" ] && [ -z "$(ls "$M/st/new")" ] && owl status "${id:0:8}" | grep -q ": read 20"'
-check "a second wake reports nothing unread" 'owl wake st | grep -q "nothing unread"'
+check "a second wake reports nothing unread" 'owl lane wake st | grep -q "nothing unread"'
 touch "$S/agents/st/watch"; send lead st note <<<"x" >/dev/null
 check "monitor agent with live watch exits 0" 'wake st >/dev/null'
 
@@ -198,9 +201,9 @@ for x in a b c d; do tmux kill-session -t "=$wk$x" 2>/dev/null; done
 
 # The Codex server client: no server for a home is "nothing to act on"
 # (exit 4), and stop still stops a Codex lane whose home has no server.
-owl codex "$T/nohome" loaded >/dev/null 2>&1; rc=$?
+owl lane codex "$T/nohome" loaded >/dev/null 2>&1; rc=$?
 check "codex: no server -> exit 4" '[ $rc -eq 4 ]'
-owl codex >/dev/null 2>&1; rc=$?
+owl lane codex >/dev/null 2>&1; rc=$?
 check "codex: bad usage -> exit 2" '[ $rc -eq 2 ]'
 A add w13 kind=codex wake=tmux owner=owl state=ok thread=01a17749-a15e-7451-8311-800d5568469b codex_home="$T/nohome"
 out=$(owl lane stop w13 2>&1); rc=$?
@@ -211,7 +214,7 @@ check "stop with no server for its home succeeds" '[ $rc -eq 0 ] && grep -q "sto
 export OWL_ROOT=$T/super; mkdir -p "$OWL_ROOT/bin"; log=$OWL_ROOT/codex.log
 printf '#!/usr/bin/env bash\n[ -e %q ] && exit 1\necho "$*" >> %q\n' "$OWL_ROOT/codex.fail" "$log" > "$OWL_ROOT/bin/codex"
 printf '#!/bin/sh\necho "$*" >> %q\n' "$OWL_ROOT/notified" > "$OWL_ROOT/bin/notify-send"; chmod +x "$OWL_ROOT/bin/"*
-super() { PATH=$OWL_ROOT/bin:$PATH OWL_SUPER_TICK=1 OWL_SUSPECT=2 OWL_UNREACHABLE=4 OWL_REWAKE=1 OWL_JITTER=0 timeout "$1" owl super; }
+super() { PATH=$OWL_ROOT/bin:$PATH OWL_SUPER_TICK=1 OWL_SUSPECT=2 OWL_UNREACHABLE=4 OWL_REWAKE=1 OWL_JITTER=0 timeout "$1" owl lane super; }
 sess=owltest-$$; sessions="$sessions ${sess}a ${sess}b ${sess}c"
 fakepane() { tmux new-session -d -s "$1" -x 120 -y 10 "bash -c 'echo \"$2\"; exec cat'"; tmux set -t "=$1:" remain-on-exit on >/dev/null; }
 fakepane "${sess}a" "› Ask Codex to do anything"
@@ -237,7 +240,7 @@ for _ in $(seq 60); do
     grep -q "alert w6: has unread" "$OWL_ROOT/state/log/owl.log" && grep -q "typed wake for w3" "$OWL_ROOT/state/log/owl.log" && break
   sleep 0.5
 done
-owl super stop >/dev/null; while kill -0 "$sp" 2>/dev/null; do sleep 0.5; done
+owl lane super stop >/dev/null; while kill -0 "$sp" 2>/dev/null; do sleep 0.5; done
 slog=$(cat "$OWL_ROOT/state/log/owl.log")
 check "second supervisor exits at once" 'grep -q "already runs" <<<"$second"'
 check "failed wake is logged" 'grep -q "wake w3 failed" <<<"$slog"'
@@ -271,8 +274,8 @@ ch=$T/codexhome; mkdir -p "$ch/sessions/2026/10/26" "$T/wtx"; wtx=$(cd "$T/wtx" 
 echo "{\"type\":\"session_meta\",\"payload\":{\"id\":\"x\",\"cwd\":\"$wtx\"}}" > "$ch/sessions/2026/10/26/rollout-2026-10-26T10-00-00-01a176d9-c9ed-7d11-af63-e1a3e74f39b3.jsonl"
 # Non-matching rollouts listed after the match must not hide it.
 for k in 1 2 3 4; do echo '{"type":"session_meta","payload":{"cwd":"/elsewhere"}}' > "$ch/sessions/2026/10/26/rollout-2026-10-26T09-00-0$k-01a176d9-0000-0000-0000-00000000000$k.jsonl"; done
-check "thread lookup by cwd" '[ "$(CODEX_HOME=$ch A thread "$wtx")" = 01a176d9-c9ed-7d11-af63-e1a3e74f39b3 ]'
-check "no thread for another cwd" '! CODEX_HOME=$ch A thread "$T" >/dev/null'
+check "thread lookup by cwd" '[ "$(CODEX_HOME=$ch owl lane thread "$wtx")" = 01a176d9-c9ed-7d11-af63-e1a3e74f39b3 ]'
+check "no thread for another cwd" '! CODEX_HOME=$ch owl lane thread "$T" >/dev/null'
 
 # Log filters.
 out=$(owl log --agent w4)
@@ -289,22 +292,30 @@ check "idle supervisor exits on its own" '[ $rc -eq 0 ] && grep -q "no active la
 A add w7 kind=codex wake=codex-queue owner=owl state=ok pane=
 sp=$( (super 90 >/dev/null 2>&1 & echo $!) )
 for _ in $(seq 60); do [ -s "$OWL_ROOT/state/super.pid" ] && break; sleep 0.5; done
-check "stop ends a running supervisor" 'owl super stop | grep -q "stopped supervisor"'
+check "stop ends a running supervisor" 'owl lane super stop | grep -q "stopped supervisor"'
 sleep 1
 check "and it is gone with its pid file" '! kill -0 $sp 2>/dev/null && [ ! -e "$OWL_ROOT/state/super.pid" ]'
-check "stop with none running says so" 'owl super stop | grep -q "no supervisor"'
+check "stop with none running says so" 'owl lane super stop | grep -q "no supervisor"'
 
 # init and the saved configuration, in two workspaces.
 export OWL_ROOT=$T/cfgroot
 D1=$T/ws1; D2=$T/ws2; mkdir -p "$D1/sub" "$D2" "$T/ch1"
 # A shell that carries nothing over: no root, no agent.
 fresh() { (cd "$1" && shift && env -u OWL_ROOT -u OWL_AGENT "$@"); }
-(cd "$D1" && owl init ag1 --kind codex --codex-home "$T/ch1" >/dev/null 2>&1)
-check "init registers the agent and binds the directory" '[ "$(A get ag1 kind)" = codex ] && [ "$(A get ag1 wake)" = codex-queue ] && grep -qx "agent: ag1" "$D1/.owl/config" && grep -qx "root: $OWL_ROOT" "$D1/.owl/config"'
+(cd "$D1" && owl init ag1 --wait 40 >/dev/null 2>&1)
+check "init registers the agent and binds the directory" '[ "$(A get ag1 owner)" = human ] && [ "$(A get ag1 wait)" = 40 ] && grep -qx "agent: ag1" "$D1/.owl/config" && grep -qx "root: $OWL_ROOT" "$D1/.owl/config"'
 (cd "$D1" && owl init ag1 >/dev/null 2>&1)
-check "init again keeps what was chosen" '[ "$(A get ag1 kind)" = codex ] && [ "$(A get ag1 wake)" = codex-queue ] && [ "$(A get ag1 codex_home)" = "$T/ch1" ]'
-(cd "$D1" && owl init ag1 --wake monitor >/dev/null 2>&1)
-check "and changes what it is asked to" '[ "$(A get ag1 wake)" = monitor ] && [ "$(A get ag1 kind)" = codex ]'
+check "init again keeps what was chosen" '[ "$(A get ag1 wait)" = 40 ] && [ "$(A get ag1 cwd)" = "$D1" ]'
+(cd "$D1" && owl init ag1 --wait 50 >/dev/null 2>&1)
+check "and changes what it is asked to" '[ "$(A get ag1 wait)" = 50 ]'
+check "init knows nothing of Codex: that option is the lanes'" '! (cd "$D1" && owl init ag1 --kind codex 2>/dev/null)'
+# A Codex session that is an agent attaches itself, to be woken while it
+# does not listen.
+real1=$(cd "$D1" && pwd -P); mkdir -p "$T/ch1/sessions/2026/12/15"
+printf '{"type":"session_meta","payload":{"id":"x","cwd":"%s"}}\n' "$real1" > "$T/ch1/sessions/2026/12/15/rollout-2026-12-15T10-00-00-01a176d9-c9ed-7d11-af63-e1a3e74f39b4.jsonl"
+out=$(cd "$D1" && owl lane attach --codex-home "$T/ch1" 2>&1); rc=$?
+check "lane attach finds the session's thread and writes the wake-up hook" '[ $rc -eq 0 ] && [ "$(A get ag1 thread)" = 01a176d9-c9ed-7d11-af63-e1a3e74f39b4 ] && [ "$(A get ag1 wake)" = codex-queue ] && [ "$(A get ag1 notify)" = "lane wake ag1" ] && [ "$(A get ag1 codex_home)" = "$T/ch1" ]'
+check "and says so when there is no thread to find" '! (cd "$D2" && owl --as ag1 lane attach --codex-home "$T/ch1" 2>/dev/null)'
 check "a fresh shell in a subdirectory knows the agent and the root" 'fresh "$D1/sub" owl status | grep -q "agent   ag1 (from .owl/config)" && fresh "$D1/sub" owl status | grep -q "mail    $OWL_ROOT/mail"'
 (cd "$D2" && OWL_ROOT=$T/cfgroot2 owl init ag2 >/dev/null 2>&1)
 fresh "$D1" owl send ag1 -m "for workspace one" >/dev/null 2>&1
@@ -312,13 +323,13 @@ check "two workspaces with different roots read only their own mail" '[ -z "$(fr
 A add ag3
 check "--as beats \$OWL_AGENT beats the saved agent" '(cd "$D1" && OWL_AGENT=ag3 owl status | grep -qF "agent   ag3 (from \$OWL_AGENT)") && (cd "$D1" && OWL_AGENT=ag3 owl --as ag1 status | grep -q "agent   ag1 (from the command line)")'
 check "--root beats \$OWL_ROOT beats the saved root" '(cd "$D1" && OWL_ROOT=$T/cfgroot2 owl status | grep -q "mail    $T/cfgroot2/mail") && (cd "$D1" && OWL_ROOT=$T/cfgroot2 owl --root "$T/other" status | grep -q "state   $T/other/state")'
-check "status names the next step when nothing listens for the agent" 'fresh "$D1" owl status | grep -q "listen  no: nothing listens for ag1.*owl watch"'
+check "status names the next step when nothing listens for the agent" 'fresh "$D1" owl status | grep -q "listen  no: nothing listens for ag1.*wake-up hook" && (cd "$D2" && OWL_ROOT=$T/cfgroot2 owl status | grep -q "listen  no: nothing listens for ag2.*owl watch")'
 check "and for an agent that is not registered" 'fresh "$D1" owl --as nobody status | grep -q "not registered.*owl init nobody"'
 check "and where no agent is bound" '(cd "$T" && owl status | grep -q "agent   none: run .owl init")'
 out=$(cd "$D1" && owl init ag4 2>&1); rc=$?
 check "outside tmux a bound directory refuses a second agent and says how" '[ $rc -eq 2 ] && grep -q -- "--no-bind" <<<"$out"'
 (cd "$D1" && owl init ag4 --no-bind >/dev/null 2>&1)
-check "--no-bind registers without rebinding" '[ "$(A get ag4 kind)" = claude ] && grep -qx "agent: ag1" "$D1/.owl/config"'
+check "--no-bind registers without rebinding" '[ "$(A get ag4 owner)" = human ] && grep -qx "agent: ag1" "$D1/.owl/config"'
 
 # tmux is optional, and found by itself: inside tmux the pane names the
 # agent. $TMUX is only read here, so a made-up server will do.
@@ -333,13 +344,13 @@ check "a pane hosts one agent: the next init there takes it over" '[ "$(A get ag
 # A subagent shares its parent's pane and directory, so it claims neither.
 pane %7 owl init sub1 --no-bind >/dev/null 2>&1
 check "--no-bind leaves the pane to its agent" '[ -z "$(A get sub1 pane)" ] && [ "$(A get ag6 pane)" = %7 ] && pane %7 owl status | grep -q "agent   ag6 (from this tmux pane)"'
-check "and the subagent is itself with --as, in that same pane" 'pane %7 owl --as sub1 status | grep -q "agent   sub1 (from the command line)" && id=$(pane %7 owl --as sub1 send ag6 -m "from the subagent" 2>/dev/null) && pane %7 owl inbox | grep -q "^From: sub1@owl$" && [ -z "$(pane %7 owl --as sub1 inbox)" ]'
+check "and the subagent is itself with --as, in that same pane" 'pane %7 owl --as sub1 status | grep -q "agent   sub1 (from the command line)" && id=$(pane %7 owl --as sub1 send ag6 -m "from the subagent" 2>/dev/null) && pane %7 owl inbox | grep -qE "^\[ sub1 \]\[ [0-9]+s ago \]\[ [0-9a-f]{8} \] note: from the subagent$" && [ -z "$(pane %7 owl --as sub1 inbox)" ]'
 (mkdir -p "$T/ws3" && cd "$T/ws3" && owl init ag6 >/dev/null 2>&1)
 check "outside tmux, init records no pane" '[ -z "$(A get ag6 pane)" ] && [ -z "$(A get ag6 tmux)" ]'
 # Without a name, init takes it from where it runs: <repo>-<worktree>.
 P=$T/proj/master; mkdir -p "$P"; git init -q "$P"
 check "init without a name: <repo>-<worktree>" '(cd "$P" && owl init 2>&1) | grep -q "agent   proj-master (from .owl/config)"'
-check "again without a name: the same agent, and only the option changes" '(cd "$P" && owl init --wait 7 >/dev/null 2>&1) && [ "$(A get proj-master wait)" = 7 ] && [ "$(A get proj-master kind)" = claude ]'
+check "again without a name: the same agent, and only the option changes" '(cd "$P" && owl init --wait 7 >/dev/null 2>&1) && [ "$(A get proj-master wait)" = 7 ] && [ "$(A get proj-master owner)" = human ]'
 (cd "$P" && TMUX="$T/fake.sock,4242,0" TMUX_PANE=%3 owl init >/dev/null 2>&1)
 out=$(cd "$P" && TMUX="$T/fake.sock,4242,0" TMUX_PANE=%4 owl init 2>&1); rc=$?
 check "a second session there is not taken for the first: it must name itself" '[ $rc -eq 2 ] && grep -q "needs its own name" <<<"$out" && [ "$(A get proj-master pane)" = %3 ]'
@@ -355,9 +366,18 @@ check "a command word is not an agent's name, and --no-bind needs one" '! owl in
 M=$OWL_ROOT/mail; S=$OWL_ROOT/state
 A add s1; A add s2; A add s3 kind=claude wake=monitor wait=1
 q=$(owl s1 send s2 question --task tq -m "Which port?" --no-wake)
-check "owl <name> <command> says who I am" '[ -n "$q" ] && owl s2 inbox --peek | grep -q "^From: s1@owl$" && owl s2 status | grep -q "agent   s2 (from the command line)"'
+check "owl <name> <command> says who I am" '[ -n "$q" ] && owl s2 inbox --peek --full | grep -q "^From: s1@owl$" && owl s2 status | grep -q "agent   s2 (from the command line)"'
 a=$(owl s2 reply "${q:0:8}" -m "4700." --no-wake)
 check "reply takes a short id and finds the sender, the kind and the task" 'f=$(ls "$M"/s1/new/*"$a") && headers "$f" "To: s1@owl" "X-Owl-Kind: answer" "X-Owl-Task: tq" "In-Reply-To: <$q@owl>"'
+got=$(owl s1 inbox --peek)
+check "inbox prints a message as one line: who, when, the id, then kind(task): text" 'grep -qE "^\[ s2 \]\[ [0-9]+s ago \]\[ ${a:0:8} \] answer\(tq\): 4700\.$" <<<"$got" && ! grep -qE "^(From|To|Message-ID|MIME-Version|Subject):" <<<"$got"'
+long=$(owl s2 send s1 note --no-wake --refs "file:a.rs:4" <<<"first line
+
+second line
+  third line")
+check "a longer message shows its pointers and the rest of its text, quoted" 'owl s1 inbox --peek | grep -A3 "\[ ${long:0:8} \] note: first line$" | tr "\n" "|" | grep -qF "note: first line|refs file:a.rs:4|> second line|>   third line|"'
+check "a reply says who asked and what" 'grep -qx "re s1: Which port?" <<<"$got"'
+check "inbox --full prints the whole file" 'owl s1 inbox --peek --full | grep -q "^Message-ID: <$a@owl>$"'
 err=$(owl s1 reply "${q:0:8}" -m x 2>&1); rc=$?
 check "a message sent to someone else cannot be replied to" '[ $rc -eq 2 ] && grep -q "sent to s2, not to you" <<<"$err"'
 check "reply takes another kind; --re names a real message" 'f=$(ls "$M"/s2/new/*"$(owl s1 reply "$a" note -m "Thanks." --no-wake)") && headers "$f" "X-Owl-Kind: note" "X-Owl-Task: tq" && ! owl s1 send s2 ack --re ffffffff -m x --no-wake 2>/dev/null'
@@ -366,7 +386,7 @@ out2=$(OWL_WAIT=2 owl s3 wait)
 check "a bare wait comes back by itself: the agent's own limit, or \$OWL_WAIT" '[ $rc -eq 1 ] && grep -q "nothing new after 1 s" <<<"$out" && grep -q "after 2 s" <<<"$out2"'
 (sleep 1; owl s1 send s3 -m "late letter" --no-wake >/dev/null) &
 out=$(OWL_WAIT=10 owl s3 inbox -w); wait
-check "inbox -w waits for mail, prints it and marks it read" 'grep -q "late letter" <<<"$out" && [ -z "$(ls "$M/s3/new")" ] && head -1 <<<"$out" | grep -qE "^==> [0-9a-f]{8} note from s1$"'
+check "inbox -w waits for mail, prints it and marks it read" 'grep -q "late letter" <<<"$out" && [ -z "$(ls "$M/s3/new")" ] && [ "$(wc -l <<<"$out")" -eq 1 ] && grep -qE "^\[ s1 \]\[ [0-9]+s ago \]\[ [0-9a-f]{8} \] note: late letter$" <<<"$out"'
 err=$(owl --as nobody send s1 -m x 2>&1); rc=$?; err2=$(owl nobody send s1 -m x 2>&1)
 check "whoever has no mailbox cannot write: nobody could answer" '[ $rc -eq 2 ] && grep -q "owl init nobody --no-bind" <<<"$err" && grep -q "neither a command nor an agent.*owl init nobody --no-bind" <<<"$err2" && [ ! -e "$M/nobody" ]'
 check "and gives up at the limit when none comes" 'owl s3 inbox -w >/dev/null; [ $? -eq 1 ]'
@@ -390,6 +410,7 @@ b=$(owl s1 send 'r-*' -m "Master moved: rebase." --no-wake)
 check "a pattern reaches everyone here it names, not me, not the gone" '[ "$(ls "$M"/r-one/new "$M"/r-two/new | grep -c -- "-$b$")" -eq 2 ] && [ -z "$(find "$M"/t-one/new "$M"/r-old/new -type f)" ] && headers "$M"/r-one/new/*"$b" "To: r-\*@owl" "From: s1@owl"'
 owl r-one inbox >/dev/null
 check "the log marks each copy of a broadcast" 'owl log --agent r-one | grep -q "s1 -> r-one (of r-\*) note ${b:0:8}"'
+check "a copy of a broadcast says whom it was for" 'owl r-two inbox --peek | grep -qE "^\[ s1 \]\[ [0-9]+s ago \]\[ ${b:0:8} \]\[ to r-\* \] note: "'
 check "status of a broadcast says who has read it" '[ "$(owl status "$b" | grep -c "s1 -> r-")" -eq 2 ] && owl status "$b" | grep -q "s1 -> r-one note: read" && owl status "$b" | grep -q "s1 -> r-two note: unread"'
 r=$(owl r-two reply "${b:0:8}" -m "Rebased." --no-wake)
 check "a reply to a broadcast goes to its sender alone" 'headers "$M"/s1/new/*"$r" "To: s1@owl" "In-Reply-To: <$b@owl>" && [ -z "$(ls "$M"/r-one/new)" ]'
@@ -401,16 +422,24 @@ check "nobody there, a forged address and a taken word are refused" '! owl s1 se
 A add fb kind=codex wake=codex-queue thread=t-fb
 OWL_WAIT=5 owl fb wait >/dev/null 2>&1 &
 sleep 1.5; err=$(owl s1 send fb -m "ping" 2>&1 >/dev/null); wait
-check "an agent that listens is not woken another way, and no wake is left pending" 'grep -q "fb: its watch delivers" <<<"$err" && [ ! -e "$S/agents/fb/wake" ]'
+check "an agent that listens is not woken another way, and no wake is left pending" 'grep -q "^fb is listening$" <<<"$err" && [ ! -e "$S/agents/fb/wake" ]'
 err=$(owl s1 send fb -m "pong" 2>&1 >/dev/null)
-check "once its wait has returned it is not taken for listening" '! grep -q "its watch delivers" <<<"$err" && [ "$(A get fb wake)" = codex-queue ]'
+check "once its wait has returned it is not taken for listening" '! grep -q "is listening" <<<"$err" && grep -q "was not woken: nothing listens for it" <<<"$err"'
+
+# The report box: owl's users are agents, so a bug in owl or an idea for
+# it is a letter to the postmaster, whose mailbox is always there.
+rid=$(owl s1 send postmaster -m "bug: reply went to the wrong agent" 2>"$T/err")
+check "anyone can write to the postmaster, who need not exist first" '[ ${#rid} -eq 36 ] && grep -q "kept for the maintainer" "$T/err" && owl postmaster inbox | grep -q "bug: reply went to the wrong agent"'
+owl s1 send '*' -m "to everyone" --no-wake >/dev/null
+check "a broadcast is not a report: the postmaster gets none" '[ -z "$(owl postmaster inbox)" ] && owl help report | grep -q "owl send postmaster"'
 
 # Help: an overview, a page for every command, topics, and a hint on a mistake.
-pages() { local c list=$1; shift; for c in "$@"; do
-  owl help $list | grep -q "^  $c" && owl help "$c" | grep -q "^usage: owl $c" && owl "$c" --help | grep -q "^usage: owl $c" || return 1; done; }
-check "every command is in the overview and has its own page" 'pages "" init watch send reply inbox wait log status ls rm lane'
-check "the repair commands are off the front page, in a list of their own" 'pages plumbing super wake agent codex && ! owl help | grep -qE "^  (super|wake|agent|codex)"'
-check "help env explains each variable with its default" 'owl help env | grep -A1 "^  OWL_REWAKE " | grep -q "(60)" && owl help env | grep -q "^  OWL_CODEX .*codex --yolo"'
+pages() { local c pre=$1; shift; for c in "$@"; do
+  owl $pre help | grep -q "^  $c" && owl $pre help "$c" | grep -q "^usage: owl $pre *$c" && owl $pre "$c" --help | grep -q "^usage: owl $pre *$c" || return 1; done; }
+check "every command is in the overview and has its own page" 'pages "" init watch send reply inbox wait log status ls rm agent'
+check "the lanes list and explain their own commands" 'pages lane start stop ls attach super wake codex thread && owl help lane | grep -q "^owl lane: workers in lanes"'
+check "the mail's front page names the add-on and none of its commands" 'owl help | grep -q "^  lane \.\.\." && ! owl help | grep -qE "^  (super|wake|codex|start|stop) "'
+check "each side explains its own variables" 'owl help env | grep -q "^  OWL_WAIT " && ! owl help env | grep -q "OWL_REWAKE" && owl lane help env | grep -A1 "^  OWL_REWAKE " | grep -q "(60)" && owl lane help env | grep -q "^  OWL_CODEX .*codex --yolo"'
 check "help files says where mail and state are" 'owl help files | grep -q "owlpost/<agent>/new/   unread" && owl help files | grep -q "log/owl.log"'
 err=$(owl help fils 2>&1)
 check "a mistyped help topic gets the topic" 'grep -q "did you mean .files.?" <<<"$err"'
@@ -420,7 +449,7 @@ err=$(owl --as lead send 2>&1); rc=$?
 check "a command line that cannot be read gets its synopsis" '[ $rc -eq 2 ] && grep -q "missing <to>" <<<"$err" && grep -q "^usage: owl send <to>" <<<"$err"'
 check "an unknown agent does not" '! owl --as ag1 send nobody -m x 2>&1 | grep -q "^usage:"'
 check "no command prints the overview and exits 2" 'owl 2>&1 >/dev/null | grep -q "^Mail$"; owl >/dev/null 2>&1; [ $? -eq 2 ]'
-check "help carries both skills and the protocol" 'owl help lead | grep -q "^# owlpost (lead)" && owl help worker | grep -q "^# owlpost worker" && owl help protocol | grep -q "^# owlpost protocol (v4)" && ! owl help worker | grep -q "^description:"'
+check "help carries both skills and the protocol" 'owl lane help lead | grep -q "^# owlpost (lead)" && owl lane help worker | grep -q "^# owlpost worker" && owl help protocol | grep -q "^# owlpost protocol (v4)" && ! owl lane help worker | grep -q "^description:"'
 
 # Lanes, with a stand-in for the Codex CLI: an optional trust dialog, the
 # handshake, then one inbox read per line typed into its pane. It runs owl
@@ -429,6 +458,7 @@ export OWL_ROOT=$T/laneroot
 L=$T/leaddir; W=$T/wt1; mkdir -p "$L" "$W" "$T/ctl"; git init -q "$W"; sessions="$sessions w20"
 cat > "$T/fake-cli" <<EOF
 #!/usr/bin/env bash
+export PATH=$R/target/debug:\$PATH
 ctl=$T/ctl
 if [ -e "\$ctl/untrusted" ]; then
   echo "Do you trust this folder?"; echo "1. Trust and continue"
@@ -440,12 +470,12 @@ hello=\$(sed -n 's/.*HELLO=\\([0-9a-f-]*\\).*/\\1/p' <<<"\$1")
 lead=\$(sed -n 's/.* LEAD=\\([a-z0-9-]*\\) .*/\\1/p' <<<"\$1")
 d=\$CODEX_HOME/sessions/2026/12/15; mkdir -p "\$d"
 echo "{\\"type\\":\\"session_meta\\",\\"payload\\":{\\"id\\":\\"x\\",\\"cwd\\":\\"\$PWD\\"}}" > "\$d/rollout-2026-12-15T10-00-00-01a176d9-c9ed-7d11-af63-e1a3e74f39b4.jsonl"
-owl inbox >> "\$ctl/read" 2>&1
+owl inbox --full >> "\$ctl/read" 2>&1
 owl send "\$lead" hello-ack --re "\$hello" -m "epoch: 0badc0de
 kind: codex
 transports: tmux" >> "\$ctl/sent" 2>&1
 echo "› Ask Codex to do anything"
-while read -r _; do owl inbox >> "\$ctl/read" 2>&1; echo "› Ask Codex to do anything"; done
+while read -r _; do owl inbox --full >> "\$ctl/read" 2>&1; echo "› Ask Codex to do anything"; done
 EOF
 (cd "$L" && owl init boss2 >/dev/null 2>&1)
 # The lead's shell carries nothing over either: root and lead come from init.
@@ -463,7 +493,8 @@ check "after two failed starts the worker read exactly one hello" '[ "$(grep -c 
 check "the worker knew who it was with no option of its own" 'grep -q "^To: w20@owl$" "$T/ctl/read" && grep -qx "agent: w20" "$W/.owl/config"'
 check "the worktree stays clean: .owl/ is excluded, not tracked" '[ -z "$(git -C "$W" status --porcelain)" ]'
 check "the record names the session's own tmux server, and the proof" '[ -n "$(A get w20 tmux)" ] && [ "$(A get w20 state)" = ok ] && [ "$(A get w20 owner)" = owl ] && [ -n "$(A get w20 proven)" ]'
-check "status lists the lane for its lead" 'fresh "$L" owl status | grep -q "lane    w20: ok"'
+check "lane ls lists the lane for its lead, and the watchdog" 'fresh "$L" owl lane ls | grep -q "lane    w20: ok" && fresh "$L" owl lane ls | grep -q "^super   running"'
+check "the worker's record names the hook that wakes it" '[ "$(A get w20 notify)" = "lane wake w20" ]'
 id=$(fresh "$L" owl send w20 -m "one more" 2>/dev/null)
 for _ in $(seq 20); do unread "$id" || break; sleep 0.5; done
 check "send wakes a lane worker by itself" '! unread "$id"'
@@ -488,6 +519,6 @@ check "--no-tmux, and no name: the lane is named after its worktree and task, an
 check "and it said what to run" 'grep -q "cd $W2 && claude" "$T/notmux.out"'
 check "and owl owns no pane there" '[ "$(A get wt2-t21 owner)" = human ] && [ -z "$(A get wt2-t21 pane)" ]'
 check "stopping it leaves the terminal to its owner" 'owl lane stop wt2-t21 | grep -q "does not own"'
-owl super stop >/dev/null
+owl lane super stop >/dev/null
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

@@ -3,14 +3,16 @@
 //! prepares the lane and whoever has a terminal starts the CLI.
 
 use std::env;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::error::{Error, Result};
+use super::codex;
+use super::error::{Error, Result};
+use super::{tmux, wake};
+use crate::cli::{git_exclude, repo_root};
 use crate::store::{self, Kind, Outgoing, Store};
-use crate::{codex, tmux, util, wake};
+use crate::util;
 
 pub struct Start<'a> {
     pub name: &'a str,
@@ -37,150 +39,6 @@ struct Plan {
     transport: String,
     /// owl starts the CLI in a tmux session it owns.
     in_tmux: bool,
-}
-
-/// The newest Codex thread (rollout file) for `cwd` in `home`, written
-/// since `since`.
-pub fn thread(home: &Path, cwd: &Path, since: u64) -> Option<String> {
-    // The first line of a rollout file is session_meta with its cwd near
-    // the start; the line is huge, so only its head is read.
-    let needle = format!("\"cwd\":\"{}\"", cwd.display());
-    let mut found: Vec<PathBuf> = Vec::new();
-    let mut dirs = vec![home.join("sessions")];
-    while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                dirs.push(path);
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with("rollout-")
-                || !name.ends_with(".jsonl")
-                || util::mtime_secs(&path) < since
-            {
-                continue;
-            }
-            let mut head = [0u8; 4096];
-            let n = File::open(&path)
-                .and_then(|mut f| f.read(&mut head))
-                .unwrap_or(0);
-            if String::from_utf8_lossy(&head[..n]).contains(&needle) {
-                found.push(path);
-            }
-        }
-    }
-    found.sort();
-    // rollout-<date>-<uuid>.jsonl
-    let stem = found.last()?.file_stem()?.to_str()?;
-    let id = stem.get(stem.len().checked_sub(36)?..)?;
-    util::is_uuid(id).then(|| id.to_string())
-}
-
-/// The name a lane gets when none is given: `<repo>-<worktree>-<task>`,
-/// so `tmux ls` and `owl agent ls` say what each worker is on.
-pub fn default_name(worktree: &Path, task: &str) -> String {
-    let wt = fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-    // Named after the worktree, also from a folder inside it.
-    let wt = util::out(
-        "git",
-        &["-C", &wt.to_string_lossy(), "rev-parse", "--show-toplevel"],
-    )
-    .map_or(wt, PathBuf::from);
-    let base = |p: &Path| {
-        p.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    // The repository is named by its remote; without one, by its main
-    // checkout, or by the folder above it when that is only called master.
-    let remote = util::out(
-        "git",
-        &["-C", &wt.to_string_lossy(), "remote", "get-url", "origin"],
-    )
-    .map(|url| {
-        let url = url.trim_end_matches('/').trim_end_matches(".git");
-        url.rsplit(['/', ':'])
-            .next()
-            .unwrap_or_default()
-            .to_string()
-    })
-    .filter(|name| !name.is_empty());
-    let repo = remote.unwrap_or_else(|| {
-        let root = repo_root(&wt);
-        match base(&root).as_str() {
-            "master" | "main" | "trunk" => root.parent().map(base).unwrap_or_default(),
-            name => name.to_string(),
-        }
-    });
-    let mut name = String::new();
-    // A checkout that is called like its repository is not named twice.
-    let folder = Some(base(&wt)).filter(|f| *f != repo).unwrap_or_default();
-    for c in format!("{repo}-{folder}-{task}").to_lowercase().chars() {
-        let c = if c.is_ascii_lowercase() || c.is_ascii_digit() {
-            c
-        } else {
-            '-'
-        };
-        if c != '-' || !(name.is_empty() || name.ends_with('-')) {
-            name.push(c);
-        }
-    }
-    name.trim_end_matches('-').to_string()
-}
-
-/// Keep `.owl/` out of `git status` without touching a tracked file.
-pub fn git_exclude(dir: &Path) {
-    let d = dir.to_string_lossy();
-    if util::out("git", &["-C", &d, "rev-parse", "--is-inside-work-tree"]).as_deref()
-        != Some("true")
-        || util::ok("git", &["-C", &d, "check-ignore", "-q", ".owl/config"])
-    {
-        return;
-    }
-    let Some(exclude) = util::out(
-        "git",
-        &["-C", &d, "rev-parse", "--git-path", "info/exclude"],
-    ) else {
-        return;
-    };
-    let exclude = dir.join(exclude);
-    if let Some(parent) = exclude.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let old = fs::read_to_string(&exclude).unwrap_or_default();
-    let gap = if old.is_empty() || old.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    if fs::write(&exclude, format!("{old}{gap}.owl/\n")).is_ok() {
-        eprintln!("owl: added .owl/ to {}", exclude.display());
-    }
-}
-
-/// The main checkout of the repository `wt` belongs to: Codex asks to
-/// trust that directory, not a linked worktree.
-fn repo_root(wt: &Path) -> PathBuf {
-    util::out(
-        "git",
-        &[
-            "-C",
-            &wt.to_string_lossy(),
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ],
-    )
-    .map(PathBuf::from)
-    .and_then(|git| {
-        if git.ends_with(".git") {
-            git.parent().map(Path::to_path_buf)
-        } else {
-            Some(git)
-        }
-    })
-    .unwrap_or_else(|| wt.to_path_buf())
 }
 
 /// Start a worker lane: register the agent, write its hello, launch the
@@ -331,6 +189,14 @@ pub fn start(store: &Store, s: &Start) -> Result<String> {
         &[
             ("kind", s.kind),
             ("wake", &transport),
+            (
+                "notify",
+                &if transport == "monitor" {
+                    String::new()
+                } else {
+                    format!("lane wake {}", s.name)
+                },
+            ),
             ("state", "starting"),
             ("owner", if in_tmux { "owl" } else { "human" }),
             ("pane", if in_tmux { s.name } else { "" }),
@@ -403,7 +269,7 @@ fn bring_up(
     store::write_config(wt, &config)?;
     git_exclude(wt);
     let prompt = format!(
-        "OWL: You are agent {name} in an owlpost lane. Run: owl help worker  and follow it. \
+        "OWL: You are agent {name} in an owlpost lane. Run: owl lane help worker  and follow it. \
          AGENT={name} LEAD={} TASK={} BRIEF={} DIR=.owl HELLO={hello}. Start with: owl inbox\n",
         s.lead, s.task, s.brief
     );
@@ -418,7 +284,7 @@ fn bring_up(
         .arg("-f")
         .arg(&exe)
         .args(root_args)
-        .arg("super")
+        .args(["lane", "super"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -507,7 +373,7 @@ fn bring_up(
         }
         if codex
             && thread.is_empty()
-            && let Some(found) = self::thread(home, wt, t0)
+            && let Some(found) = wake::thread(home, wt, t0)
         {
             store.put(name, &[("thread", &found)])?;
             thread = found;

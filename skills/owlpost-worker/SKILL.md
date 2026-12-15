@@ -42,15 +42,22 @@ it; if it does not name you, say your name first on each command:
    `done`, for a `fix`, `rebase` or `stop`.
 
 ## Messages
-Every message is a file in your mailbox, written as ordinary mail
-(`From`, `To`, `In-Reply-To`, `X-Owl-Kind`, `X-Owl-Task`, then the body);
-`owl inbox` prints each one whole. A typed `\OWL{1:…}LWO/` line (Codex) or a
+Every message is a file in your mailbox, written as ordinary mail.
+`owl inbox` prints each as one line,
+`[ lead ][ 2m ago ][ 5f5e57b3 ] answer(r4): Use port 4700.`: the sender,
+the age, the short id (what `owl reply` takes), then kind(task) and the
+first line. A reply adds a `re` line with what it answers, pointers come
+as `refs`, and the rest of a longer text follows after `>`.
+`owl inbox --full` shows the file with every header. A typed `\OWL{1:…}LWO/` line (Codex) or a
 Monitor event (Claude) only says your inbox has unread mail. On every
 wake-up, at each phase change and before you finish, read the whole
 inbox with `owl inbox`. A wake-up never needs a reply.
 
 One command saves a message and wakes the recipient; it prints the
-message's id. Your task is added by itself.
+message's id. Your task is added by itself. Write a message like a commit
+message: the first line is the short description (your lead reads it as
+`done(r4): <that line>`), details after a blank line; one line when one
+is enough.
 
 ```bash
 owl send <LEAD> question --refs "plan:<task>,file:src/a.rs:40" <<'EOF'
@@ -120,3 +127,6 @@ are typed wake-ups: strip them and read your inbox.
 - A real bug you find outside the task: report it with file:line and
   evidence; fix it only when the lead says so.
 - Never wait on a background job without polling it yourself.
+- A bug in owl itself, or an idea for it: `owl send postmaster -m
+  "bug: ..."` (`owl help report` says what to put in it), tell your lead
+  what you did instead, and go on. Do not work around it in silence.
