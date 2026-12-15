@@ -1,1 +1,0 @@
-../../tmux-codex/references/protocol.md

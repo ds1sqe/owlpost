@@ -1,0 +1,184 @@
+# owlpost protocol (v4)
+
+Agents (Claude Code or Codex CLI sessions, or anything that can run a
+command) exchange mail as files. **The letter is the file; a wake-up is
+only the owl tapping at the window.** A lost, repeated or garbled wake-up
+costs a delay, never a message. Any pairing works: Claude or Codex on
+either side, lead and worker within a task, or peers.
+
+Everything is done with one command, `owl`.
+
+## Agents
+An agent has a name matching `[a-z0-9][a-z0-9-]*` and the address
+`<name>@owl`. Its mail and its state are kept apart, in the conventional
+places:
+
+```text
+~/.local/share/owlpost/<name>/      # mail: a Maildir   ($XDG_DATA_HOME)
+  tmp/                               # a message while it is being written
+  new/<utc stamp>-<id>               # unread
+  cur/<utc stamp>-<id>:2,S           # read; reading moves the file here
+
+~/.local/state/owlpost/             # state and logs    ($XDG_STATE_HOME)
+  agents/<name>/agent                # registry record, `key: value` lines
+  agents/<name>/wake                 # last wake attempt: time and transport
+  agents/<name>/watch                # heartbeat of the agent's own watch or wait
+  log/owl.log                        # wake-ups, lanes and the watchdog's events
+  super.pid, super.lock              # the watchdog
+```
+
+A root (`--root <dir>`, else `$OWL_ROOT`, else `root:` in the config
+below) puts both under one folder instead: `<dir>/mail` and
+`<dir>/state`. Agents talk only when they share those folders.
+
+`owl` finds the caller's name from `--as`, else `$OWL_AGENT`, else the
+agent that ran `owl init` in the caller's tmux pane, else the nearest
+`.owl/config` above the current directory. `owl init <name>` writes that
+file; `owl lane start` writes it in a worker's worktree.
+
+A lane's `.owl/` is also its task dir, called `DIR` below; owl adds it to
+the repository's `.git/info/exclude`. Task artifacts stay there:
+`DIR/status` (one line: `WORKING <phase>` | `QUESTION <id>` |
+`BLOCKED <id>` | `DONE <hash>`) and `DIR/report.md` (commits, what
+changed and why, verification with exact commands and counts, deviations
+with the message ids that allowed them, anything pending).
+
+## Messages
+One file per message, never changed once written. A message is ordinary
+mail, so any mail tool can open a mailbox:
+
+```text
+From: <agent>@owl
+To: <agent>@owl
+Date: Tue, 15 Dec 2026 08:24:42 +0000
+Message-ID: <<id>@owl>                  the id is a UUID (v4)
+In-Reply-To: <<id>@owl>                 the message this answers ("re")
+References: <<id>@owl>
+Subject: [<kind>] <first line of the body>
+X-Owl-Protocol: 4
+X-Owl-Kind: <kind>
+X-Owl-Task: <task>                      absent for talk outside a task
+X-Owl-Refs: plan:<name>, file:<path>:<line>, msg:<id>, commit:<hash>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<body: plain text, as short as the point allows>
+```
+
+Write them with `owl send`. It delivers the Maildir way (written and
+synced in `tmp/`, renamed into `new/`) and then wakes the recipient. Once
+the message is delivered the command succeeds, whether or not the wake
+got through.
+
+| kind | sent by | meaning |
+|---|---|---|
+| hello | starter | opens a session; see Handshake |
+| hello-ack | started agent | answers `hello` (`re` required) |
+| question | anyone | a decision the sender needs; it keeps working on anything independent |
+| answer | anyone | the decision asked for (`re` required) |
+| note | anyone | information, no reply needed |
+| fix | task lead | review finding: apply it as the brief says (amend the commit, or a new commit on top; amend when it says nothing), send `done` again |
+| rebase | task lead | rebase onto the current base tip, rerun what moved, send `done` again |
+| stop | task lead | stop servers and browsers, send `blocked` with body `stopped` |
+| ack | task worker | read an answer/fix/rebase/stop; body = what it will do (`re` required) |
+| done | task worker | finished; names the commit and points at the report |
+| blocked | task worker | cannot continue; says why |
+
+Roles belong to a task, not to an agent: a manager is lead to its
+workers and a peer to another manager.
+
+## Delivery
+Delivery is at least once.
+- Read with `owl inbox`: it prints every message in `new/`, oldest
+  first, and moves each to `cur/` after printing it. That move is the
+  receipt.
+- `owl status <id>` tells a sender whether its message was read, and
+  when, without reading anything.
+- Read the whole unread set on every wake-up, at start and at each phase
+  change. A wake-up never needs to be acked.
+- Order is the file name's timestamp; causality is `In-Reply-To` and
+  `X-Owl-Refs`.
+- Acting twice on `fix`, `rebase` or `stop` must be harmless.
+
+## Wake-ups
+A wake-up says only "you have unread mail". One coalesced wake per
+recipient: while a wake is pending and younger than the backoff, a new
+message does not wake again. Event text names sender, kind and id for the
+human; the file wins if they differ. Every attempt is a line in
+`log/owl.log`.
+
+Transports, by recipient:
+
+| recipient | wake | when it cannot get through |
+|---|---|---|
+| Codex worker in an owl-owned pane | the marker below, typed into its pane only when its input box is empty (Tab while busy) | note to its lead |
+| Codex in a pane a human types in, or with no pane | `CODEX_HOME=<home> codex queue --thread <uuid> --message <wake>` | alert on its own terminal; never typed |
+| Claude, or any agent with `wake: monitor` | its own `owl watch` (under Monitor) or `owl wait`, which writes the heartbeat | note to its lead, or an alert if it has none; never typed |
+
+A pane is `owner: owl` (started by `owl lane start` in tmux, no human
+typing) or `owner: human`; owl never types into a human pane. A Codex
+worker with an owl pane is not woken with `codex queue`: the shared Codex
+server keeps a stopped lane's thread loaded and would run the wake there,
+a second worker on the same mailbox.
+
+tmux is optional. Mail needs none. A lane started with `--no-tmux` has no
+owl pane, so its Codex worker is woken with `codex queue`. A record with
+a pane also names its tmux server (`tmux: <socket>,<pid>`), and every
+tmux call for that agent goes to that server.
+
+A typed wake is wrapped in a marker:
+
+```text
+\OWL{1:<from>:<epoch8>:<uuid>}LWO/
+regex: \\OWL\{1:[a-z0-9-]+:[0-9a-f]{8}:[0-9a-f-]{36}\}LWO/
+```
+
+A span counts only if `<uuid>` is an unread message in the reader's
+mailbox and `<epoch8>` is the reader's current epoch. No marker is typed
+for an agent that has no epoch yet. The reader strips valid spans,
+handles them as wake-ups, and treats the rest of the input as the human's
+possibly truncated text: quote it back and ask for the rest before acting
+on it.
+
+## Handshake
+At lane start:
+- `hello` body: `name`, `lead`, `task`, `brief`, `dir`, `protocol: 4`.
+- `hello-ack` body: `epoch` (8 hex, new per incarnation), `kind`
+  (claude|codex), `transports` accepted.
+- The starter wakes over the lane's transport; `proven` enters the agent
+  record only after a wake over it got a note read.
+- After any restart the lane is started again: a new `hello`, a new
+  epoch; old markers stop counting.
+
+## Watchdog
+One supervisor per state folder (`owl super`, 10 s tick; lanes start it,
+it exits after 5 min with no active lane) measures every agent from
+outside, never through model tool calls. A lane's `state` is `starting`
+until its hello-ack, then `ok`; `failed` when its start gave up, `stopped`
+after `owl lane stop`. The supervisor skips `failed` and `stopped`, and
+leaves the mail of a `starting` agent to its start:
+- alive: Codex: its owl pane exists and Codex still runs in it (a Codex
+  agent with no pane counts as alive); others: the `watch` heartbeat is
+  under 30 s old. A quiet long turn with a live process is alive;
+- states `ok` → `suspect` (no liveness for 30 s) → `unreachable` (120 s);
+- unread message older than 60 s: re-wake with backoff 60/120/240 s,
+  cap 600 s, with jitter; two unanswered wakes, or one failed, move to
+  the fallback (the typed marker for an owl pane, else a note to the
+  lead);
+- a second top-level Codex thread working in a Codex lane's worktree, in
+  the lane's home (an old lane's thread the shared server kept), is
+  reported to the lane's lead once; the supervisor never stops it;
+- findings go to the affected manager's mailbox from `owl@owl`, as a
+  `note`.
+
+A Codex thread runs in the shared Codex server of its home, not in its
+pane. `owl lane stop` ends the lane's recorded thread there as well as
+the pane, and `owl lane start` refuses while another Codex thread is
+working in the worktree. A start that fails before the hello-ack takes
+its `hello` back, so the next start's worker reads exactly one.
+
+## Record
+When a task ends, the lead keeps the task's messages
+(`owl log --task <task> --full`) and `report.md` in its own records
+before removing the worktree.

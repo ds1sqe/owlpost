@@ -1,0 +1,111 @@
+---
+name: owlpost-worker
+description: Worker side of the owlpost protocol, for Codex and Claude workers. Use when a line starting with "OWL:" arrives, such as "OWL: You are agent <name> in an owlpost lane. ... AGENT=... LEAD=... TASK=... BRIEF=... DIR=... HELLO=..." or "OWL: inbox <name> has N unread (...)". It says how to take one task from a lead: handshake, read the inbox, reply with messages, keep status, report.
+---
+
+# owlpost worker
+
+A lead gave you one task. You implement it in your current worktree; the
+lead reviews and merges. Your first prompt names:
+
+- `AGENT`: your agent name. `LEAD`: the lead's agent name.
+- `TASK`, `BRIEF`: the task and the file describing it. Read the brief
+  first, then every file it says is binding. The brief wins over this
+  skill on project matters.
+- `DIR`: your task dir inside the worktree (status and report).
+- `HELLO`: the id of the lead's `hello` in your inbox.
+
+Every command is `owl <command>` with nothing in front: the lane already
+told owl who you are (`.owl/config` in your worktree). `owl status` shows
+it; if it does not name you, add `--as <AGENT>` to each command. The wire
+format is `owl help protocol`.
+
+## First turn: handshake only
+1. `owl inbox` and read the `hello`.
+2. Claude workers only: start the Monitor tool on `owl watch` and re-arm
+   it whenever it expires. With no Monitor tool (you are a subagent), you
+   wait with `owl wait --timeout 600` instead; see step 4.
+3. Reply. `send` saves the message and wakes the lead:
+   ```bash
+   owl send <LEAD> hello-ack --re <HELLO> <<EOF
+   epoch: $(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+   kind: codex
+   transports: tmux
+   EOF
+   ```
+   A Claude worker writes `kind: claude` and `transports: monitor`.
+4. Write `WORKING setup` to `DIR/status` and **end the turn**. The lead
+   proves your wake-up by sending a note; that wake starts the work.
+   A subagent cannot be woken once its turn ends, so it does not end the
+   turn: it runs `owl wait --timeout 600` (again when it times out), and
+   reads its inbox when the wait returns. It waits the same way after
+   `done`, for a `fix`, `rebase` or `stop`.
+
+## Messages
+Every message is a file in your mailbox, written as ordinary mail
+(`From`, `To`, `In-Reply-To`, `X-Owl-Kind`, `X-Owl-Task`, then the body);
+`owl inbox` prints each one whole. A typed `\OWL{1:…}LWO/` line (Codex) or a
+Monitor event (Claude) only says your inbox has unread mail. On every
+wake-up, at each phase change and before you finish, read the whole
+inbox with `owl inbox`. A wake-up never needs a reply.
+
+One command saves a message and wakes the recipient; it prints the
+message's id. Your task is added by itself.
+
+```bash
+owl send <LEAD> question --refs "plan:<task>,file:src/a.rs:40" <<'EOF'
+<one decision you need, what you recommend, what you keep doing meanwhile>
+EOF
+```
+
+A one-line body can go in `-m "<text>"` instead of stdin. Without either,
+`send` refuses; it does not wait.
+
+If `send` says the recipient was not woken, the message is saved all the
+same: do not send it again. `owl status <id>` says whether it was read,
+and the watchdog wakes the recipient again.
+
+| You send | When |
+|---|---|
+| `ack` (`--re` = lead msg id) | for each `answer`, `fix`, `rebase`, `stop`; body = what you will do |
+| `question` | the brief does not decide something; keep working on what does not depend on it |
+| `blocked` | you cannot continue at all; say why and what would unblock it |
+| `done` | finished: name the commit, point at `DIR/report.md` |
+
+Lead kinds you receive: `answer`, `note` (no reply), `fix` (apply it the
+way the brief says, as an amended commit or as a new commit on top; when
+the brief says nothing, amend; then send `done` again), `rebase` (rebase
+onto the current base tip, rerun what moved, send `done` again), `stop`
+(stop servers and browsers, send `blocked` with body `stopped`). Acting
+twice on the same `fix`, `rebase` or `stop` must be harmless: you may see
+one again after a crash.
+
+If your input contains `\OWL{1:<from>:<epoch>:<uuid>}LWO/` spans, they
+are typed wake-ups: strip them and read your inbox.
+
+## Boundaries
+- Work only in your worktree (your cwd). Never edit the lead's plans, the
+  lead's tree or other worktrees, even when the sandbox allows it. Plan
+  problems go in a `question` or the report.
+- Use only the resources the brief assigns (ports, state dirs, services).
+- Do not create your own plans, logs or mission files; do not start
+  subagents. Logs, screenshots and notes go in `DIR/`.
+- Commit rules come from the brief and the repo, never pushing. `DIR/` is
+  kept out of git for you; do not add it.
+
+## Status and report
+- `DIR/status`: one line, overwritten: `WORKING <phase>`,
+  `QUESTION <id>`, `BLOCKED <id>` or `DONE <hash>`.
+- `DIR/report.md`, written before `done` or `blocked`: commits; what
+  changed and why; verification with exact commands and counts; live
+  evidence; deviations from the brief with the message ids that allowed
+  them; anything pending or found out of scope.
+- Then send the `done`/`blocked` message and update status. Stay open:
+  the lead may send `fix` or `rebase`.
+
+## Judgment
+- Ask one precise question with your recommendation instead of guessing
+  on scope, and keep working meanwhile.
+- A real bug you find outside the task: report it with file:line and
+  evidence; fix it only when the lead says so.
+- Never wait on a background job without polling it yourself.

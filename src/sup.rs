@@ -1,0 +1,356 @@
+//! The watchdog: one per root, measuring every agent from outside.
+//!
+//! Each tick, for every agent that is not stopped or failed:
+//! - health: a Codex agent's owl pane exists and Codex still runs in it; any
+//!   other agent's watch heartbeat is under 30 s old. Failing for
+//!   `OWL_SUSPECT` s is `suspect`, for `OWL_UNREACHABLE` s `unreachable`;
+//!   changes go to the agent's lead as a note from `owl`, or as an alert
+//!   when it has no lead.
+//! - mail unread for `OWL_REWAKE` s: wake again, backing off to 600 s plus
+//!   jitter. After two unanswered wakes, one failed wake, or when
+//!   unreachable: the fallback.
+//! - fallback: a Codex agent in a owl-owned pane gets the marker typed;
+//!   otherwise one note per stuck message goes to its lead, or an alert.
+//!   Never keys into a human's pane.
+//! - about once a minute, a second Codex thread working in a Codex lane's
+//!   worktree is reported to its lead, once per thread; never stopped.
+//!
+//! It exits after `OWL_SUPER_IDLE` s with no active lane.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use crate::error::Result;
+use crate::out;
+use crate::store::{self, Kind, Outgoing, Store};
+use crate::{codex, tmux, util, wake};
+
+#[derive(Default)]
+struct Track {
+    /// When liveness was first missing.
+    down_since: Option<u64>,
+    attempts: u32,
+    last_wake: u64,
+    next_wake: u64,
+    /// The stuck message already reported: one report, not one per retry.
+    reported: String,
+}
+
+struct Sup<'a> {
+    store: &'a Store,
+    suspect: u64,
+    unreachable: u64,
+    rewake: u64,
+    jitter: u64,
+    track: HashMap<String, Track>,
+    /// Second threads already reported.
+    seen_threads: HashSet<String>,
+}
+
+fn lock_file(store: &Store) -> std::io::Result<File> {
+    File::options()
+        .create(true)
+        .append(true)
+        .open(store.state.join("super.lock"))
+}
+
+pub fn run(store: &Store) -> Result<()> {
+    let state = &store.state;
+    fs::create_dir_all(state.join("agents"))?;
+    let lock = lock_file(store)?;
+    if lock.try_lock().is_err() {
+        out!("a supervisor already runs for {}", state.display());
+        return Ok(());
+    }
+    fs::write(state.join("super.pid"), format!("{}\n", std::process::id()))?;
+    let (tick, idle) = (
+        util::env_u64("OWL_SUPER_TICK", 10),
+        util::env_u64("OWL_SUPER_IDLE", 300),
+    );
+    let mut sup = Sup {
+        store,
+        suspect: util::env_u64("OWL_SUSPECT", 30),
+        unreachable: util::env_u64("OWL_UNREACHABLE", 120),
+        rewake: util::env_u64("OWL_REWAKE", 60),
+        jitter: util::env_u64("OWL_JITTER", 10),
+        track: HashMap::new(),
+        seen_threads: HashSet::new(),
+    };
+    let (mut idle_since, mut sweep) = (util::now(), 0u64);
+    loop {
+        let now = util::now();
+        sweep += 1;
+        if sup.tick(now, sweep) > 0 {
+            idle_since = now;
+        } else if now - idle_since >= idle {
+            sup.log(&format!("no active lane for {idle}s; exiting"));
+            break;
+        }
+        util::sleep(tick);
+    }
+    let _ = fs::remove_file(state.join("super.pid"));
+    drop(lock);
+    Ok(())
+}
+
+/// End the supervisor of this root and wait until its lock is free, so
+/// one started right after does not find it held.
+pub fn stop(store: &Store) -> Result<String> {
+    let pid_file = store.state.join("super.pid");
+    let none = format!("no supervisor for {}", store.state.display());
+    if !store.state.is_dir() {
+        return Ok(none);
+    }
+    let lock = lock_file(store)?;
+    // Only a running supervisor holds the lock, so the pid file is its own
+    // and not a recycled process id.
+    if lock.try_lock().is_ok() {
+        let _ = fs::remove_file(&pid_file);
+        return Ok(none);
+    }
+    let pid = fs::read_to_string(&pid_file)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) || !util::ok("kill", &[&pid]) {
+        return Ok(none);
+    }
+    for _ in 0..100 {
+        if lock.try_lock().is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = fs::remove_file(&pid_file);
+    Ok(format!("stopped supervisor {pid}"))
+}
+
+impl Sup<'_> {
+    fn log(&self, event: &str) {
+        out!("{} {event}", util::iso(util::now()));
+        self.store.log(event);
+    }
+
+    fn track(&mut self, agent: &str) -> &mut Track {
+        self.track.entry(agent.to_string()).or_default()
+    }
+
+    /// One pass over every agent; returns how many lanes are active.
+    fn tick(&mut self, now: u64, sweep: u64) -> u32 {
+        let mut lanes = 0;
+        for agent in self.store.agents() {
+            let record = self.store.record(&agent);
+            let get = |key: &str| store::kv(&record, key);
+            let state = get("state");
+            if matches!(state, "stopped" | "failed") {
+                continue;
+            }
+            if get("owner") == "owl" && matches!(state, "starting" | "ok") {
+                lanes += 1;
+            }
+            if sweep % 6 == 1 && get("kind") == "codex" && state == "ok" {
+                self.second_threads(&agent, get("thread"), get("codex_home"), get("cwd"));
+            }
+            let health = self.health(&agent, now, get("health"), get("lead"));
+            // `lane start` proves a starting agent's transport itself, and
+            // the agent has no epoch yet to mark a typed wake with.
+            if state != "starting" {
+                self.mail(&agent, now, &health);
+            }
+        }
+        lanes
+    }
+
+    fn alive(&self, agent: &str) -> bool {
+        let pane = self.store.get(agent, "pane");
+        if self.store.get(agent, "kind") == "codex" {
+            let server = self.store.get(agent, "tmux");
+            let dead = tmux::run(
+                &server,
+                &["display", "-p", "-t", &format!("={pane}:"), "#{pane_dead}"],
+            );
+            pane.is_empty() || dead.as_deref() == Some("0")
+        } else {
+            util::now().saturating_sub(self.store.last_beat(agent)) < 30
+        }
+    }
+
+    fn health(&mut self, agent: &str, now: u64, was: &str, lead: &str) -> String {
+        if self.alive(agent) {
+            self.track(agent).down_since = None;
+            if !was.is_empty() && was != "ok" {
+                let _ = self.store.put(agent, &[("health", "ok")]);
+                self.tell(agent, &format!("recovered (was {was})"));
+            }
+            return "ok".into();
+        }
+        let down = now - *self.track(agent).down_since.get_or_insert(now);
+        let health = if down >= self.unreachable {
+            "unreachable"
+        } else if down >= self.suspect {
+            "suspect"
+        } else {
+            was
+        };
+        if health != was {
+            let _ = self.store.put(agent, &[("health", health)]);
+            // A Monitor re-arm gap looks like suspect; bother a lead-less
+            // agent's human only when it is unreachable.
+            if health == "suspect" && lead.is_empty() {
+                self.log(&format!("{agent}: suspect (no liveness for {down}s)"));
+            } else {
+                self.tell(agent, &format!("{health} (no liveness for {down}s)"));
+            }
+        }
+        health.to_string()
+    }
+
+    fn mail(&mut self, agent: &str, now: u64, health: &str) {
+        let unread = self.store.unread(agent);
+        let Some(oldest) = unread.first() else {
+            self.track(agent).attempts = 0;
+            return;
+        };
+        let last_read = util::mtime_secs(&self.store.mailbox(agent).join("cur"));
+        let (rewake, jitter) = (self.rewake, self.jitter);
+        let attempts = {
+            let t = self.track(agent);
+            if now.saturating_sub(util::mtime_secs(&oldest.path)) < rewake || now < t.next_wake {
+                return;
+            }
+            if last_read > t.last_wake {
+                t.attempts = 0;
+            }
+            t.attempts
+        };
+        if attempts >= 2 || health == "unreachable" {
+            self.fallback(agent, &oldest.id);
+        } else if wake::wake(self.store, agent, None, 0).is_ok() {
+            self.log(&format!("re-woke {agent}"));
+        } else {
+            // A failed transport goes straight to the fallback next tick.
+            self.log(&format!("wake {agent} failed"));
+            let t = self.track(agent);
+            (t.attempts, t.last_wake, t.next_wake) = (2, now, 0);
+            return;
+        }
+        let noise = if jitter > 0 {
+            util::random::<2>().map_or(0, u16::from_le_bytes) as u64 % jitter
+        } else {
+            0
+        };
+        let t = self.track(agent);
+        t.attempts += 1;
+        t.last_wake = now;
+        t.next_wake = now + (rewake << t.attempts.min(10)).min(600) + noise;
+    }
+
+    /// Typing goes through the tmux transport, which owns the rules:
+    /// owl-owned pane only, empty box only, one queued marker while busy.
+    fn fallback(&mut self, agent: &str, id: &str) {
+        let typed = if self.store.get(agent, "kind") == "codex"
+            && self.store.get(agent, "owner") == "owl"
+        {
+            wake::wake(self.store, agent, Some("tmux"), 0).ok()
+        } else {
+            None
+        };
+        match typed {
+            Some(how) => self.log(&format!("typed wake for {agent} ({id}): {how}")),
+            None => {
+                if self.track(agent).reported != id {
+                    self.track(agent).reported = id.to_string();
+                    self.tell(
+                        agent,
+                        "has unread mail and no wake reaches it; look at its pane",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Tell whoever manages `agent`; an agent without a lead can only be
+    /// alerted.
+    fn tell(&mut self, agent: &str, what: &str) {
+        let lead = self.store.get(agent, "lead");
+        if lead.is_empty() || !self.store.registered(&lead) {
+            return self.alert(agent, what);
+        }
+        let task = self.store.get(agent, "task");
+        let body = format!("{agent}: {what}");
+        let note = Outgoing {
+            from: "owl",
+            to: &lead,
+            kind: Kind::Note,
+            re: "",
+            task: &task,
+            refs: "",
+            body: &body,
+        };
+        let _ = self.store.send(&note);
+        let _ = wake::wake(self.store, &lead, None, util::env_u64("OWL_WAKE_GAP", 120));
+        self.log(&format!("note to {lead}: {body}"));
+    }
+
+    /// Shown only on terminals viewing the agent's own session; a bare
+    /// display-message lands on whatever terminal was used last. Desktop
+    /// notifications only with `OWL_NOTIFY=1`.
+    fn alert(&self, agent: &str, what: &str) {
+        let msg = format!("owl: {agent}: {what}");
+        let (pane, server) = (self.store.get(agent, "pane"), self.store.get(agent, "tmux"));
+        if !pane.is_empty()
+            && let Some(session) =
+                tmux::run(&server, &["display", "-p", "-t", &pane, "#{session_name}"])
+        {
+            let clients = tmux::run(
+                &server,
+                &[
+                    "list-clients",
+                    "-t",
+                    &format!("={session}"),
+                    "-F",
+                    "#{client_name}",
+                ],
+            );
+            for client in clients.unwrap_or_default().lines() {
+                tmux::run(
+                    &server,
+                    &["display-message", "-c", client, "-d", "15000", &msg],
+                );
+            }
+        }
+        if std::env::var("OWL_NOTIFY").is_ok_and(|v| v == "1") {
+            let _ = Command::new("notify-send").args(["owl", &msg]).status();
+        }
+        self.log(&format!("alert {agent}: {what}"));
+    }
+
+    /// A second Codex thread working in a lane's worktree (an old lane's
+    /// thread kept by the shared server) races its worker.
+    fn second_threads(&mut self, agent: &str, thread: &str, home: &str, cwd: &str) {
+        if thread.is_empty() || home.is_empty() || cwd.is_empty() {
+            return;
+        }
+        let Ok(others) = codex::others(Path::new(home), Path::new(cwd), thread) else {
+            return;
+        };
+        for o in others {
+            if !o.working() || !self.seen_threads.insert(o.id.clone()) {
+                continue;
+            }
+            self.tell(
+                agent,
+                &format!(
+                    "a second Codex thread {id} ({}, {} queued, {home}) is working in its worktree; if it is an \
+                     old lane's, end it with: owl codex {home} stop {id}",
+                    o.status,
+                    o.queued,
+                    id = o.id
+                ),
+            );
+        }
+    }
+}

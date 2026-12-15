@@ -8,7 +8,7 @@ skills=$(cd "$(dirname "${BASH_SOURCE[0]}")/skills" && pwd)
 homes=("$@"); [ ${#homes[@]} -gt 0 ] || homes=("${CODEX_HOME:-$HOME/.codex}")
 for h in "${homes[@]}"; do
   mkdir -p "$h/skills"
-  for s in tmux-codex tmux-codex-worker; do
+  for s in owlpost owlpost-worker; do
     dst=$h/skills/$s
     if [ -e "$dst" ] && [ ! -L "$dst" ]; then echo "skip $dst: exists and is not a link" >&2; continue; fi
     ln -sfn "$skills/$s" "$dst"

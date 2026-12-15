@@ -1,11 +1,11 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
-  "name": "tmux-codex",
+  "name": "owlpost",
   "description": "Claude Code and Codex CLI agents leading, working and talking as peers.",
   "owner": { "name": "ds1sqe" },
   "plugins": [
     {
-      "name": "tmux-codex",
+      "name": "owlpost",
       "description": "Lead, worker and peer protocol for Claude and Codex agents: lanes, inboxes, wake-ups and a watchdog.",
       "source": "./",
       "category": "productivity"

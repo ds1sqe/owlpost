@@ -1,0 +1,4 @@
+interface:
+  display_name: "owlpost worker"
+  short_description: "Take one task from a lead through owlpost"
+  default_prompt: "Use $owlpost-worker."

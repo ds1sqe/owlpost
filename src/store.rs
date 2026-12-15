@@ -1,0 +1,669 @@
+//! The post office: agents, their records and their mail, as files.
+//! Nothing here knows about tmux or Codex.
+//!
+//! Mail is real mail. Each agent has a Maildir, and each message is one
+//! file with standard headers, so any mail tool can open a mailbox:
+//!
+//! ```text
+//! <mail>/<agent>/tmp/    a message while it is being written
+//! <mail>/<agent>/new/    unread: <utc stamp>-<id>
+//! <mail>/<agent>/cur/    read:   <utc stamp>-<id>:2,S   (reading moves it)
+//!
+//! <state>/agents/<agent>/agent   registry record, `key: value` lines
+//! <state>/agents/<agent>/wake    the last wake attempt
+//! <state>/agents/<agent>/watch   heartbeat of the agent's own watch
+//! <state>/log/owl.log            wake-ups, lanes and the watchdog's events
+//! ```
+//!
+//! `<mail>` and `<state>` follow the XDG directories
+//! (`~/.local/share/owlpost`, `~/.local/state/owlpost`), or sit side by
+//! side under one root when one is given.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::error::{Error, Result};
+use crate::util;
+
+/// The domain of every address: `<agent>@owl`, `<id>@owl`.
+const DOMAIN: &str = "owl";
+/// What a file in `cur/` ends with: Maildir's "seen" flag.
+const SEEN: &str = ":2,S";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Hello,
+    HelloAck,
+    Question,
+    Answer,
+    Fix,
+    Rebase,
+    Stop,
+    Ack,
+    Done,
+    Blocked,
+    Note,
+}
+
+impl Kind {
+    const ALL: [(Kind, &'static str); 11] = [
+        (Kind::Hello, "hello"),
+        (Kind::HelloAck, "hello-ack"),
+        (Kind::Question, "question"),
+        (Kind::Answer, "answer"),
+        (Kind::Fix, "fix"),
+        (Kind::Rebase, "rebase"),
+        (Kind::Stop, "stop"),
+        (Kind::Ack, "ack"),
+        (Kind::Done, "done"),
+        (Kind::Blocked, "blocked"),
+        (Kind::Note, "note"),
+    ];
+
+    pub fn parse(s: &str) -> Result<Kind> {
+        Self::ALL
+            .iter()
+            .find(|(_, name)| *name == s)
+            .map(|(kind, _)| *kind)
+            .ok_or_else(|| Error::Usage(format!("unknown kind: {s}")))
+    }
+
+    pub fn as_str(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(kind, _)| *kind == self)
+            .map_or("note", |(_, name)| name)
+    }
+
+    /// These answer one message, so they must name it.
+    pub fn needs_re(self) -> bool {
+        matches!(self, Kind::Answer | Kind::Ack | Kind::HelloAck)
+    }
+}
+
+/// Agent and task names: `[a-z0-9][a-z0-9-]*`. They become directory,
+/// address and tmux session names.
+pub fn check_name(what: &str, s: &str) -> Result<()> {
+    let ok = s
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Usage(format!("bad {what} name: {s}")))
+    }
+}
+
+/// `key: value` lines: the format of agent records and `.owl/config`.
+pub fn parse_kv(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            l.split_once(": ")
+                .or_else(|| l.strip_suffix(':').map(|k| (k, "")))
+        })
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+pub fn kv<'a>(pairs: &'a [(String, String)], key: &str) -> &'a str {
+    pairs.iter().find(|(k, _)| k == key).map_or("", |(_, v)| v)
+}
+
+fn set_kv(pairs: &mut Vec<(String, String)>, key: &str, value: &str) {
+    pairs.retain(|(k, _)| k != key);
+    pairs.push((key.to_string(), value.to_string()));
+}
+
+fn format_kv(pairs: &[(String, String)]) -> String {
+    pairs.iter().map(|(k, v)| format!("{k}: {v}\n")).collect()
+}
+
+/// Write through a hidden temporary name and rename, so a reader never
+/// sees half a record.
+fn write_atomic(path: &Path, data: &str) -> io::Result<()> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::other(format!(
+            "not a file path: {}",
+            path.display()
+        )));
+    };
+    let tmp = dir.join(format!(".{}.tmp", name.to_string_lossy()));
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, path)
+}
+
+/// The directory binding: `<dir>/.owl/config` says which agent works here.
+pub fn read_config(dir: &Path) -> Vec<(String, String)> {
+    fs::read_to_string(dir.join(".owl/config"))
+        .map(|t| parse_kv(&t))
+        .unwrap_or_default()
+}
+
+/// Merge `pairs` into `<dir>/.owl/config`.
+pub fn write_config(dir: &Path, pairs: &[(&str, &str)]) -> Result<()> {
+    let mut config = read_config(dir);
+    for (k, v) in pairs {
+        set_kv(&mut config, k, v);
+    }
+    fs::create_dir_all(dir.join(".owl"))?;
+    write_atomic(&dir.join(".owl/config"), &format_kv(&config))?;
+    Ok(())
+}
+
+pub struct Message {
+    pub path: PathBuf,
+    /// The file name without Maildir flags: `<utc stamp>-<id>`.
+    pub name: String,
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub task: String,
+    pub re: String,
+    /// The whole file, headers included.
+    pub raw: String,
+}
+
+/// `<stamp>-<id>` or `<stamp>-<id>:2,S` -> (`<stamp>-<id>`, `<id>`)
+fn name_and_id(path: &Path) -> Option<(&str, &str)> {
+    let name = path.file_name()?.to_str()?.split(':').next()?;
+    let id = name.get(name.len().checked_sub(36)?..)?;
+    util::is_uuid(id).then_some((name, id))
+}
+
+/// `<agent>@owl` -> `<agent>`; `<<id>@owl>` -> `<id>`
+fn local(address: &str) -> &str {
+    address
+        .trim_matches(['<', '>', ' '])
+        .split('@')
+        .next()
+        .unwrap_or("")
+}
+
+impl Message {
+    fn read(path: PathBuf) -> Option<Message> {
+        let (name, id) = name_and_id(&path)?;
+        let (name, id) = (name.to_string(), id.to_string());
+        let raw = String::from_utf8_lossy(&fs::read(&path).ok()?).into_owned();
+        let head = raw
+            .split_once("\n\n")
+            .map_or(raw.as_str(), |(head, _)| head);
+        let header = |key: &str| {
+            head.lines()
+                .filter_map(|l| l.split_once(':'))
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map_or("", |(_, v)| v.trim())
+        };
+        let (from, to, re) = (
+            local(header("From")),
+            local(header("To")),
+            local(header("In-Reply-To")),
+        );
+        let (from, to, re) = (from.to_string(), to.to_string(), re.to_string());
+        let (kind, task) = (
+            header("X-Owl-Kind").to_string(),
+            header("X-Owl-Task").to_string(),
+        );
+        Some(Message {
+            path,
+            name,
+            id,
+            from,
+            to,
+            kind,
+            task,
+            re,
+            raw,
+        })
+    }
+
+    pub fn body(&self) -> &str {
+        self.raw.split_once("\n\n").map_or("", |(_, body)| body)
+    }
+
+    /// The first eight characters of the id, for event lines.
+    pub fn short(&self) -> &str {
+        &self.id[..self.id.len().min(8)]
+    }
+
+    /// When it was read: the time it moved into `cur/`. `None` while unread.
+    pub fn read_at(&self) -> Option<u64> {
+        let folder = self.path.parent()?.file_name()?;
+        (folder == "cur").then(|| fs::metadata(&self.path).map_or(0, |m| m.ctime().max(0) as u64))
+    }
+}
+
+pub struct Outgoing<'a> {
+    pub from: &'a str,
+    pub to: &'a str,
+    pub kind: Kind,
+    /// Empty when the message answers nothing.
+    pub re: &'a str,
+    /// Empty for talk outside a task.
+    pub task: &'a str,
+    /// Comma-separated, e.g. `plan:auth,file:src/x.rs:12`.
+    pub refs: &'a str,
+    pub body: &'a str,
+}
+
+pub struct Store {
+    /// The mailboxes.
+    pub mail: PathBuf,
+    /// Records, heartbeats, the watchdog's files and the log.
+    pub state: PathBuf,
+    /// Set when both sit under one folder the caller chose.
+    pub root: Option<PathBuf>,
+}
+
+fn xdg(var: &str, fallback: &str) -> PathBuf {
+    // The specification ignores relative values.
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| util::home().join(fallback))
+        .join("owlpost")
+}
+
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| name_and_id(p).is_some())
+        .collect();
+    paths.sort();
+    paths
+}
+
+impl Store {
+    /// Everything under one folder: `<root>/mail` and `<root>/state`.
+    pub fn at(root: &Path) -> Store {
+        Store {
+            mail: root.join("mail"),
+            state: root.join("state"),
+            root: Some(root.to_path_buf()),
+        }
+    }
+
+    /// The conventional places: `$XDG_DATA_HOME/owlpost` for mail,
+    /// `$XDG_STATE_HOME/owlpost` for state and logs.
+    pub fn xdg() -> Store {
+        Store {
+            mail: xdg("XDG_DATA_HOME", ".local/share"),
+            state: xdg("XDG_STATE_HOME", ".local/state"),
+            root: None,
+        }
+    }
+
+    /// An agent's Maildir.
+    pub fn mailbox(&self, agent: &str) -> PathBuf {
+        self.mail.join(agent)
+    }
+
+    fn agent_state(&self, agent: &str) -> PathBuf {
+        self.state.join("agents").join(agent)
+    }
+
+    /// The file an agent's `watch` or `wait` rewrites every tick.
+    pub fn heartbeat(&self, agent: &str) -> PathBuf {
+        self.agent_state(agent).join("watch")
+    }
+
+    /// Seconds since the epoch of the last heartbeat; 0 when there was none.
+    pub fn last_beat(&self, agent: &str) -> u64 {
+        util::mtime_secs(&self.heartbeat(agent))
+    }
+
+    /// Written at each wake attempt: its time and transport.
+    pub fn wake_file(&self, agent: &str) -> PathBuf {
+        self.agent_state(agent).join("wake")
+    }
+
+    /// When the agent last read a message: `cur/` changes with each one.
+    pub fn last_read(&self, agent: &str) -> Option<SystemTime> {
+        util::mtime(&self.mailbox(agent).join("cur"))
+    }
+
+    /// Append one event to `<state>/log/owl.log`.
+    pub fn log(&self, event: &str) {
+        let dir = self.state.join("log");
+        let _ = fs::create_dir_all(&dir);
+        if let Ok(mut f) = File::options()
+            .create(true)
+            .append(true)
+            .open(dir.join("owl.log"))
+        {
+            let _ = writeln!(f, "{} {event}", util::iso(util::now()));
+        }
+    }
+
+    /// A mailbox exists; mail can be sent to it.
+    pub fn has_inbox(&self, agent: &str) -> bool {
+        self.mailbox(agent).join("new").is_dir()
+    }
+
+    /// A registry record exists; the agent can be woken.
+    pub fn registered(&self, agent: &str) -> bool {
+        self.agent_state(agent).join("agent").is_file()
+    }
+
+    fn subdirs(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Every registered agent, by name.
+    pub fn agents(&self) -> Vec<String> {
+        Self::subdirs(&self.state.join("agents"))
+            .into_iter()
+            .filter(|n| self.registered(n))
+            .collect()
+    }
+
+    pub fn record(&self, agent: &str) -> Vec<(String, String)> {
+        fs::read_to_string(self.agent_state(agent).join("agent"))
+            .map(|t| parse_kv(&t))
+            .unwrap_or_default()
+    }
+
+    /// One key of an agent's record; empty when the key or the agent is absent.
+    pub fn get(&self, agent: &str, key: &str) -> String {
+        kv(&self.record(agent), key).to_string()
+    }
+
+    /// Set keys in an agent's record, creating the agent and its mailbox
+    /// when it is new.
+    pub fn put(&self, agent: &str, pairs: &[(&str, &str)]) -> Result<()> {
+        check_name("agent", agent)?;
+        let dir = self.agent_state(agent);
+        fs::create_dir_all(&dir)?;
+        for folder in ["tmp", "new", "cur"] {
+            fs::create_dir_all(self.mailbox(agent).join(folder))?;
+        }
+        // The watchdog and `lane start` both update a starting agent's
+        // record; without the lock one would write back the other's old keys.
+        let lock = File::create(dir.join(".lock"))?;
+        lock.lock()?;
+        let mut record = self.record(agent);
+        for (key, value) in pairs {
+            let key_ok =
+                !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+            if !key_ok || value.contains('\n') {
+                return Err(Error::Usage(format!("bad key=value: {key}={value}")));
+            }
+            // Paths are read later from other working directories.
+            if matches!(*key, "codex_home" | "cwd") && !value.is_empty() {
+                set_kv(
+                    &mut record,
+                    key,
+                    &util::realpath_m(Path::new(value)).to_string_lossy(),
+                );
+            } else {
+                set_kv(&mut record, key, value);
+            }
+        }
+        write_atomic(&dir.join("agent"), &format_kv(&record))?;
+        Ok(())
+    }
+
+    /// Deliver one message to the recipient's mailbox and return its id.
+    /// The Maildir way: written and synced in `tmp/`, then renamed into
+    /// `new/`, so it is whole and on disk when this returns.
+    pub fn send(&self, m: &Outgoing) -> Result<String> {
+        check_name("agent", m.from)?;
+        check_name("agent", m.to)?;
+        if !m.task.is_empty() {
+            check_name("task", m.task)?;
+        }
+        let kind = m.kind.as_str();
+        if m.kind.needs_re() && m.re.is_empty() {
+            return Err(Error::Usage(format!("{kind} needs --re")));
+        }
+        if !m.re.is_empty() && !util::is_uuid(m.re) {
+            return Err(Error::Usage(format!("bad --re id: {}", m.re)));
+        }
+        let mailbox = self.mailbox(m.to);
+        if !self.has_inbox(m.to) {
+            return Err(Error::Usage(format!(
+                "unknown agent: {} (no mailbox {})",
+                m.to,
+                mailbox.display()
+            )));
+        }
+        let body = m.body.trim_end_matches('\n');
+        if body.is_empty() {
+            return Err(Error::Usage("empty body".into()));
+        }
+        let id = util::uuid()?;
+        let subject: String = body
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .chars()
+            .take(72)
+            .collect();
+        let mut text = format!(
+            "From: {}@{DOMAIN}\nTo: {}@{DOMAIN}\nDate: {}\nMessage-ID: <{id}@{DOMAIN}>\n",
+            m.from,
+            m.to,
+            util::mail_date(util::now())
+        );
+        if !m.re.is_empty() {
+            text += &format!(
+                "In-Reply-To: <{0}@{DOMAIN}>\nReferences: <{0}@{DOMAIN}>\n",
+                m.re
+            );
+        }
+        text += &format!(
+            "Subject: [{kind}] {}\nX-Owl-Protocol: 4\nX-Owl-Kind: {kind}\n",
+            subject.trim()
+        );
+        if !m.task.is_empty() {
+            text += &format!("X-Owl-Task: {}\n", m.task);
+        }
+        let refs = m.refs.trim_start_matches('[').trim_end_matches(']');
+        if !refs.is_empty() {
+            text += &format!("X-Owl-Refs: {}\n", refs.replace(',', ", "));
+        }
+        text += "MIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: 8bit\n\n";
+        text += body;
+        text += "\n";
+
+        // Nanoseconds in the stamp keep same-second sends in order.
+        let name = format!("{}-{id}", util::stamp_now());
+        let (tmp, new) = (mailbox.join("tmp").join(&name), mailbox.join("new"));
+        let mut f = File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, new.join(&name))?;
+        File::open(&new)?.sync_all()?; // the rename itself must survive a crash
+        Ok(id)
+    }
+
+    /// Unread messages, oldest first.
+    pub fn unread(&self, agent: &str) -> Vec<Message> {
+        files_in(&self.mailbox(agent).join("new"))
+            .into_iter()
+            .filter_map(Message::read)
+            .collect()
+    }
+
+    pub fn is_unread(&self, agent: &str, id: &str) -> bool {
+        files_in(&self.mailbox(agent).join("new"))
+            .iter()
+            .any(|p| name_and_id(p).is_some_and(|(_, i)| i == id))
+    }
+
+    /// The recipient has read it: move it from `new/` to `cur/`, flagged
+    /// seen. Another reader may have moved it first; that is fine.
+    pub fn mark_read(&self, m: &Message) -> Result<()> {
+        let Some(mailbox) = m.path.parent().and_then(Path::parent) else {
+            return Ok(());
+        };
+        match fs::rename(
+            &m.path,
+            mailbox.join("cur").join(format!("{}{SEEN}", m.name)),
+        ) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Take back a message nobody has read (a failed start's hello).
+    pub fn retract(&self, agent: &str, id: &str) {
+        for p in files_in(&self.mailbox(agent).join("new")) {
+            if name_and_id(&p).is_some_and(|(_, i)| i == id) {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+
+    /// An agent's messages, read or not, whose name sorts at or after `stamp`.
+    pub fn inbox_since(&self, agent: &str, stamp: &str) -> Vec<Message> {
+        let mailbox = self.mailbox(agent);
+        [mailbox.join("new"), mailbox.join("cur")]
+            .iter()
+            .flat_map(|folder| files_in(folder))
+            .filter(|p| name_and_id(p).is_some_and(|(name, _)| name >= stamp))
+            .filter_map(Message::read)
+            .collect()
+    }
+
+    /// Every message file in every mailbox, oldest first: names start with
+    /// the stamp, so sorting by name orders all mailboxes together.
+    pub fn all_paths(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = Self::subdirs(&self.mail)
+            .iter()
+            .flat_map(|agent| {
+                [
+                    self.mailbox(agent).join("new"),
+                    self.mailbox(agent).join("cur"),
+                ]
+            })
+            .flat_map(|folder| files_in(&folder))
+            .collect();
+        paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        paths
+    }
+
+    pub fn read(&self, path: &Path) -> Option<Message> {
+        Message::read(path.to_path_buf())
+    }
+
+    /// Messages whose id starts with `prefix`, in any mailbox.
+    pub fn find(&self, prefix: &str) -> Vec<Message> {
+        self.all_paths()
+            .into_iter()
+            .filter(|p| name_and_id(p).is_some_and(|(_, id)| id.starts_with(prefix)))
+            .filter_map(Message::read)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_round_trip() {
+        for (kind, name) in Kind::ALL {
+            assert_eq!(Kind::parse(name).unwrap(), kind);
+            assert_eq!(kind.as_str(), name);
+        }
+        assert!(Kind::parse("shout").is_err());
+        assert!(Kind::HelloAck.needs_re() && !Kind::Note.needs_re());
+    }
+
+    #[test]
+    fn names() {
+        assert!(check_name("agent", "w1-a").is_ok());
+        for bad in ["", "Lead", "-x", "a_b", "a/b", "a@b"] {
+            assert!(check_name("agent", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn records_keep_empty_values() {
+        let pairs = parse_kv("kind: codex\npane: \nthread: t-2\n");
+        assert_eq!(kv(&pairs, "pane"), "");
+        assert_eq!(kv(&pairs, "thread"), "t-2");
+        assert_eq!(format_kv(&pairs), "kind: codex\npane: \nthread: t-2\n");
+    }
+
+    #[test]
+    fn a_message_goes_from_new_to_cur() {
+        let root = std::env::temp_dir().join(format!("owl-store-{}", util::uuid().unwrap()));
+        let store = Store::at(&root);
+        store.put("lead", &[]).unwrap();
+        store.put("w1", &[("kind", "codex")]).unwrap();
+        let question = Outgoing {
+            from: "w1",
+            to: "lead",
+            kind: Kind::Question,
+            re: "",
+            task: "t1",
+            refs: "plan:t1,file:a.rs:4",
+            body: "\nWhich port?\nI would take 4700.\n",
+        };
+        let id = store.send(&question).unwrap();
+        assert!(
+            fs::read_dir(store.mailbox("lead").join("tmp"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        assert!(store.is_unread("lead", &id));
+
+        let unread = store.unread("lead");
+        let m = &unread[0];
+        assert_eq!(
+            (m.id.as_str(), m.from.as_str(), m.to.as_str()),
+            (id.as_str(), "w1", "lead")
+        );
+        assert_eq!(
+            (m.kind.as_str(), m.task.as_str(), m.re.as_str()),
+            ("question", "t1", "")
+        );
+        assert!(
+            m.raw.contains("\nSubject: [question] Which port?\n"),
+            "{}",
+            m.raw
+        );
+        assert!(m.raw.contains("\nX-Owl-Refs: plan:t1, file:a.rs:4\n"));
+        assert_eq!(m.body(), "\nWhich port?\nI would take 4700.\n");
+        assert_eq!(m.read_at(), None);
+
+        store.mark_read(m).unwrap();
+        store.mark_read(m).unwrap(); // a second reader got there first
+        assert!(!store.is_unread("lead", &id) && store.unread("lead").is_empty());
+        let found = store.find(&id[..8]);
+        assert!(found[0].path.to_string_lossy().ends_with(":2,S") && found[0].read_at().is_some());
+
+        let answer = Outgoing {
+            from: "lead",
+            to: "w1",
+            kind: Kind::Answer,
+            re: &id,
+            task: "",
+            refs: "",
+            body: "4700",
+        };
+        store.send(&answer).unwrap();
+        assert_eq!(store.unread("w1")[0].re, id);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
