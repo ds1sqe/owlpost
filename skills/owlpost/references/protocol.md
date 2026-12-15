@@ -222,11 +222,20 @@ leaves the mail of a `starting` agent to its start:
 - alive: Codex: its owl pane exists and Codex still runs in it (a Codex
   agent with no pane counts as alive); others: the `watch` heartbeat is
   under 30 s old. A quiet long turn with a live process is alive;
-- states `ok` → `suspect` (no liveness for 30 s) → `unreachable` (120 s);
+- states `ok` → `suspect` (no liveness for 30 s) → `unreachable` (120 s).
+  A lane's lead is told of each change. An agent that is no lane listens
+  by waiting and is busy between two waits: with a lead its changes are
+  only logged, without one `unreachable` is an alert;
 - unread message older than 60 s: re-wake with backoff 60/120/240 s,
   cap 600 s, with jitter; two unanswered wakes, or one failed, move to
-  the fallback (the typed marker for an owl pane, else a note to the
-  lead);
+  the fallback: the typed marker for an owl pane, else a report, once
+  for each message that is stuck, when it has waited 120 s and the agent
+  is not listening. The report is a note to the agent's lead, or an
+  alert when it has none: `<agent>: has N unread, the oldest for <age>;
+  no wake reaches it (last listened: <age> ago)`;
+- `lead` is a record key of any agent. A lane gets it from `owl lane
+  start`, a subagent from `owl init --no-bind` (the session it shares a
+  pane or directory with, or `--lead <agent>`);
 - a second top-level Codex thread working in a Codex lane's worktree, in
   the lane's home (an old lane's thread the shared server kept), is
   reported to the lane's lead once; the supervisor never stops it;

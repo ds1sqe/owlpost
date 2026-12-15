@@ -1,6 +1,6 @@
 [package]
 name = "owlpost"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 description = "A post office for AI coding agents on one machine: a mailbox per agent, direct messages and broadcasts, and worker lanes for Claude Code and Codex CLI"
 license = "MIT"

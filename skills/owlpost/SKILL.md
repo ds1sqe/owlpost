@@ -77,7 +77,18 @@ owl reovim-mgr-a reply 5f5e57b3 -m "Use port 4700."
 It has no Monitor tool: `owl <me> inbox -w` is how it listens. That call
 comes back after 100 seconds when no mail came (exit 1); run it again.
 `owl init <me> --no-bind --wait <seconds>` changes the limit; keep it
-under the time limit of your shell tool.
+under the time limit of your shell tool. A call that outlives that limit
+is cut off or moved to the background, and the subagent has stopped
+listening without knowing it.
+
+`init --no-bind` also records the subagent's **lead**: the session it
+was spawned from (`--lead <agent>` names another). The lead answers for
+it. When the subagent leaves mail unread for two minutes and is not
+listening, the watchdog sends its lead one note, `<name>: has 3 unread,
+the oldest for 2m; no wake reaches it (last listened: 44m ago)`, and
+`owl status` of the lead lists it. So a manager that went quiet does not
+break the chain from its workers to you. The watchdog runs while a lane
+is active.
 
 ## Talk
 ```bash
@@ -254,7 +265,10 @@ On `done`:
 - **Old lanes:** close each lane at merge; `start` refuses an existing
   session name.
 - **Silence is not success:** a lane whose pane shows a usage limit is
-  dead; move its task to another account or a Claude worker.
+  dead; move its task to another account or a Claude worker. The same one
+  level up: a manager subagent that stopped listening leaves its
+  worker's `done` unread. Its lead gets a note from `owl` about it; act
+  on that note (`owl status` lists who stopped reading).
 - **Watching the screen:** a lead that captured a worker's pane every
   minute spent its own context on the worker's scrollback and acted on
   half-finished turns. Wait on the inbox; look at a pane once, for a

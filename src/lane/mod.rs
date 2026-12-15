@@ -165,14 +165,25 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
                         .filter(|v| !v.is_empty())
                         .unwrap_or("-")
                 };
-                if get("lead") == me && get("state") != "stopped" {
+                if get("lead") != me || get("state") == "stopped" {
+                    continue;
+                }
+                let unread = ctx.store.unread(&lane).len();
+                if get("owner") == "owl" {
                     out!(
-                        "lane    {lane}: {} (health {}), task {}, {} unread",
+                        "lane    {lane}: {} (health {}), task {}, {unread} unread",
                         get("state"),
                         get("health"),
                         get("task"),
-                        ctx.store.unread(&lane).len()
                     );
+                } else {
+                    // An agent I lead that is no lane: a subagent.
+                    let listens = if ctx.store.listening(&lane) {
+                        ""
+                    } else {
+                        "not "
+                    };
+                    out!("agent   {lane}: {unread} unread, {listens}listening");
                 }
             }
             let pid = fs::read_to_string(ctx.store.state.join("super.pid")).unwrap_or_default();

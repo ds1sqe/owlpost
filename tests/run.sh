@@ -232,33 +232,46 @@ for w in w3:a w4:b w5:c; do
   A add "${w%:*}" kind=codex wake=codex-queue thread=t owner=owl pane="$sess${w#*:}" epoch=0a0b0c0d lead=boss
 done
 A add w6 kind=claude wake=monitor owner=human
+# Agents boss leads that are no lanes (subagents): one with unread mail and
+# nobody listening, one merely not listening, one listening with unread mail.
+for sub in mgr idle lis; do A add "$sub" owner=human lead=boss; done
 # A lane whose handshake has not finished: unread mail, no epoch.
 A add w15 kind=codex wake=codex-queue thread=t owner=owl pane="${sess}a" state=starting epoch= lead=boss
 touch "$OWL_ROOT/state/agents/boss/watch" "$OWL_ROOT/codex.fail"; touch -d '-60 sec' "$OWL_ROOT/state/agents/w6/watch"
 m3=$(send boss w3 note <<<"n3"); send boss w4 note <<<"n4" >/dev/null; send boss w6 note <<<"n6" >/dev/null
 send boss w15 note <<<"n15" >/dev/null
+send boss mgr note <<<"nm" >/dev/null; send boss lis note <<<"nl" >/dev/null
+lp=$( (owl --as lis watch >/dev/null 2>&1 & echo $!) )
 # Background runs start from a subshell so this shell prints no job notices.
 # Ticks slow down under load, so wait for the outcomes, not a fixed time.
 sp=$( (super 40 > "$OWL_ROOT/super.out" 2>&1 & echo $!) )
 sleep 1; second=$(super 2)
 for _ in $(seq 60); do
   grep -q "w5: unreachable" "$OWL_ROOT/state/log/owl.log" 2>/dev/null && grep -q "note to boss: w4: " "$OWL_ROOT/state/log/owl.log" &&
-    grep -q "alert w6: has unread" "$OWL_ROOT/state/log/owl.log" && grep -q "typed wake for w3" "$OWL_ROOT/state/log/owl.log" && break
+    grep -q "alert w6: has 1 unread" "$OWL_ROOT/state/log/owl.log" && grep -q "typed wake for w3" "$OWL_ROOT/state/log/owl.log" &&
+    grep -q "note to boss: mgr: " "$OWL_ROOT/state/log/owl.log" && grep -q "idle: unreachable" "$OWL_ROOT/state/log/owl.log" && break
   sleep 0.5
 done
 owl lane super stop >/dev/null; while kill -0 "$sp" 2>/dev/null; do sleep 0.5; done
+kill "$lp" 2>/dev/null
 slog=$(cat "$OWL_ROOT/state/log/owl.log")
 check "second supervisor exits at once" 'grep -q "already runs" <<<"$second"'
 check "failed wake is logged" 'grep -q "wake w3 failed" <<<"$slog"'
 check "marker typed into the empty owl pane" 'tmux capture-pane -p -t "=${sess}a:" | grep -qF "\\OWL{1:owl:0a0b0c0d:$m3}LWO/"'
-check "pane with a draft: its lead gets a note" 'grep -q "note to boss: w4: has unread mail and no wake reaches it" <<<"$slog"'
+check "pane with a draft: its lead gets a note" 'grep -qE "note to boss: w4: has 1 unread, the oldest for [0-9]+s; no wake reaches it" <<<"$slog"'
 check "and no keys" '! tmux capture-pane -p -t "=${sess}b:" | grep -q OWL'
 # A slow tick may pass both thresholds at once, so suspect can be skipped.
 check "dead pane ends unreachable" 'grep -q "note to boss: w5: unreachable" <<<"$slog"'
 check "the lead gets those notes from owl" '[ "$(grep -rl "^From: owl@owl$" "$OWL_ROOT/mail/boss" | xargs grep -l "w5: unreachable" | wc -l)" -eq 1 ]'
-check "lead-less agent with stale watch gets an alert, no keys" 'grep -q "alert w6: has unread mail and no wake reaches it" <<<"$slog"'
+check "lead-less agent with stale watch gets an alert, no keys" 'grep -qE "alert w6: has 1 unread, the oldest for [0-9]+s; no wake reaches it \(last listened: 1m ago\)" <<<"$slog"'
 check "every wake attempt is in the log" 'grep -q "wake: not woken: w3: codex queue failed" <<<"$slog" && grep -q "wake: OWL: inbox w3 has 1 unread .* typed into" <<<"$slog"'
-check "one report per stuck message" '[ "$(grep -c "w4: has unread" <<<"$slog")" -eq 1 ]'
+check "one report per stuck message" '[ "$(grep -c "w4: has 1 unread" <<<"$slog")" -eq 1 ]'
+# #1: an agent that is no lane answers to a lead too.
+check "a subagent that leaves mail unread: its lead gets one note from owl" '[ "$(grep -c "note to boss: mgr: has 1 unread, the oldest for" <<<"$slog")" -eq 1 ] && [ "$(grep -rl "^From: owl@owl$" "$OWL_ROOT/mail/boss" | xargs grep -l "mgr: has 1 unread" | wc -l)" -eq 1 ]'
+check "no note about one that is merely not listening" '! grep -q "note to boss: idle" <<<"$slog" && grep -q " idle: unreachable" <<<"$slog" && ! grep -q "alert idle" <<<"$slog"'
+check "and none while it listens, unread mail or not" '! grep -q "note to boss: lis" <<<"$slog" && ! grep -q "alert lis" <<<"$slog" && [ "$(owl --as lis inbox --peek | grep -c "^\[ boss \]")" -eq 1 ]'
+check "the lead's status names the one that stopped reading" 'owl --as boss status | grep -q "^leads   mgr: 1 unread and not listening" && ! owl --as boss status | grep -q "^leads   idle"'
+check "lane ls tells a lane from an agent I lead" 'owl --as boss lane ls | grep -q "^agent   mgr: 1 unread, not listening" && owl --as boss lane ls | grep -q "^lane    w4: "'
 check "no desktop notification by default" '[ ! -e "$OWL_ROOT/notified" ]'
 check "a starting agent's mail is left to its start" '! grep -q "w15" <<<"$slog"'
 A set w15 state=ok epoch=0a0b0c0d; super 8 >/dev/null 2>&1
@@ -325,6 +338,13 @@ A add wk owner=owl wake=tmux
 check "a lane's worker cannot re-attach itself another way" '! (cd "$D1" && owl --as wk lane attach --codex-home "$T/ch1" 2>/dev/null) && [ "$(A get wk wake)" = tmux ]'
 check "a global option may come before the lane command" 'owl lane --as wk --root "$OWL_ROOT" ls >/dev/null'
 check "and says so when there is no thread to find" '! (cd "$D2" && owl --as ag1 lane attach --codex-home "$T/ch1" 2>/dev/null)'
+# #1: a subagent answers to the session it shares the directory with.
+(cd "$D1" && owl init sub9 --no-bind >/dev/null 2>&1)
+check "init --no-bind records the session's agent as lead" '[ "$(A get sub9 lead)" = ag1 ] && [ -z "$(A get ag1 lead)" ]'
+check "--lead names another, and must name an agent" '(cd "$D1" && owl init sub8 --no-bind --lead sub9 >/dev/null 2>&1) && [ "$(A get sub8 lead)" = sub9 ] && ! (cd "$D1" && owl init sub7 --no-bind --lead nobody 2>/dev/null)'
+A set sub9 lead=; (cd "$D1" && owl init sub9 --no-bind >/dev/null 2>&1)
+check "a lead that was taken away stays away" '[ -z "$(A get sub9 lead)" ]'
+A rm sub8; A rm sub9
 check "a fresh shell in a subdirectory knows the agent and the root" 'fresh "$D1/sub" owl status | grep -q "agent   ag1 (from .owl/config)" && fresh "$D1/sub" owl status | grep -q "mail    $OWL_ROOT/mail"'
 (cd "$D2" && OWL_ROOT=$T/cfgroot2 owl init ag2 >/dev/null 2>&1)
 fresh "$D1" owl send ag1 -m "for workspace one" >/dev/null 2>&1

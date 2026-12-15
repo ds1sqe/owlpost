@@ -180,7 +180,7 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
             Ok(0)
         }
         "init" => {
-            let a = parse(&["--wait"], &["--no-bind"])?;
+            let a = parse(&["--wait", "--lead"], &["--no-bind"])?;
             init(&Ctx::new(&a), &a)
         }
         "send" => {
@@ -357,6 +357,22 @@ fn init(ctx: &Ctx, a: &Args) -> Result<u8> {
             .map_err(|_| Error::Syntax(format!("bad --wait: {wait}")))?;
         set.push(("wait", wait.to_string()));
     }
+    // Its lead is the agent that is told when this one leaves mail unread.
+    // A subagent's is the session it shares a pane and a directory with:
+    // whoever this call would be without the name. That default is given
+    // once; a `lead` line already in the record, even an empty one, stays.
+    let has_lead = store.record(name).iter().any(|(key, _)| key == "lead");
+    let lead = match a.value("--lead") {
+        Some(lead) if !store.registered(lead) => {
+            return Err(Error::Usage(format!("unknown agent: {lead}")));
+        }
+        Some(lead) => Some(lead),
+        None if no_bind && !has_lead => ctx.me().ok().filter(|me| store.registered(me)),
+        None => None,
+    };
+    if let Some(lead) = lead.filter(|lead| *lead != name) {
+        set.push(("lead", lead.to_string()));
+    }
     let pairs: Vec<(&str, &str)> = set.iter().map(|(k, v)| (*k, v.as_str())).collect();
     store.put(name, &pairs)?;
 
@@ -448,11 +464,14 @@ fn unseen(store: &Store, name: &str) -> Option<Option<u64>> {
 /// Gone: an agent whose record says stopped or failed, and one that only
 /// its own listening reaches, when it has not listened for an hour.
 /// Nothing of a gone agent is deleted.
+fn gone_for_good(store: &Store, name: &str) -> bool {
+    matches!(store.get(name, "state").as_str(), "stopped" | "failed")
+}
 fn gone(store: &Store, name: &str) -> bool {
     if name == POSTMASTER {
         return false;
     }
-    matches!(store.get(name, "state").as_str(), "stopped" | "failed")
+    gone_for_good(store, name)
         || (store.get(name, "notify").is_empty()
             && matches!(unseen(store, name), Some(Some(age)) if age > 3600))
 }
@@ -811,6 +830,26 @@ fn status(store: &Store, me: Option<(&str, &str)>) -> Result<u8> {
                     "a sender then has its wake-up hook wake it"
                 };
                 out!("listen  no: nothing listens for {me} (last: {last}); {then}");
+            }
+            // Agents that answer to me, whose mail waits on their own
+            // listening, and who have stopped listening.
+            for other in store.agents() {
+                let unread = store.unread(&other).len();
+                if store.get(&other, "lead") == me
+                    && unread > 0
+                    && store.get(&other, "notify").is_empty()
+                    && !store.listening(&other)
+                    && !gone_for_good(store, &other)
+                {
+                    let last = match store.last_beat(&other) {
+                        0 => "never".to_string(),
+                        beat => format!("{} ago", util::age(util::now().saturating_sub(beat))),
+                    };
+                    out!(
+                        "leads   {other}: {unread} unread and not listening (last: {last}); \
+                         its mail waits until it runs `owl {other} inbox`"
+                    );
+                }
             }
         }
     }

@@ -157,7 +157,7 @@ owl also reads TMUX and TMUX_PANE, to know its pane.";
 pub const COMMANDS: [Command; 11] = [
     Command {
         name: "init",
-        usage: "owl init [<name>] [--wait <seconds>] [--no-bind]",
+        usage: "owl init [<name>] [--wait <seconds>] [--no-bind] [--lead <agent>]",
         detail: "\
 Makes you an agent: registers the name, makes its mailbox and writes
 .owl/config here, so that no later command in this directory needs your name.
@@ -174,6 +174,10 @@ Then watch your mailbox: `owl watch` under Monitor (Claude Code), or
   --no-bind             claim neither this directory nor this tmux pane. For a
                         subagent, which shares both with its parent: it then
                         says its name first on every command, `owl <name> inbox`.
+  --lead <agent>        who is told when you leave mail unread and nothing
+                        wakes you. With --no-bind it is, left out, the agent
+                        this directory or pane belongs to: the session that
+                        spawned you. `owl agent set <name> lead=` for none.
 
 Inside tmux your pane is recorded by itself, and a second session in the same
 directory is told apart by its pane.
@@ -390,7 +394,10 @@ owner, cwd, pane, tmux, wait and state there, and reads two more:
            listening (`lane`). The add-on writes it, and `owl init` clears it:
            a wake-up belongs to the session it was set up for.
   state    stopped or failed means the agent is gone.
-  kind, lead, task
+  lead     the agent that answers for this one: `owl status` of the lead
+           lists it when it has stopped reading its mail, and an add-on may
+           tell the lead so. `owl init --lead` writes it.
+  kind, task
            shown by `owl ls` when set.
 
 An add-on keeps what it needs beside them. `owl init` writes a record; these

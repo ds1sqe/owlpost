@@ -123,6 +123,11 @@ each agent from outside: is it alive, does it have mail it was not woken for.
 It wakes again with growing pauses, and when no wake-up gets through it writes
 a note to the agent's lead. It never types into a pane a human types in.
 
+A lead hears about a lane that stopped living, and about any agent it leads
+(a subagent too) whose mail has waited longer than OWL_UNREACHABLE while the
+agent was not listening: how many are unread, for how long, and when it last
+listened. An agent with no lead gets an alert in the log instead.
+
 One runs per state folder; a second one exits at once. Its events are printed
 and written to log/owl.log. The timings are in `owl lane help env`.
 
