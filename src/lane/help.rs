@@ -124,7 +124,7 @@ It wakes again with growing pauses, and when no wake-up gets through it writes
 a note to the agent's lead. It never types into a pane a human types in.
 
 One runs per state folder; a second one exits at once. Its events are printed
-and written to log/owl.log. The timings are in `owl help env`.
+and written to log/owl.log. The timings are in `owl lane help env`.
 
   stop   end the running watchdog",
     },

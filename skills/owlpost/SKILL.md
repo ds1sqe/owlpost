@@ -57,7 +57,9 @@ Codex (inside the Codex session, so its thread is found):
 owl init && owl lane attach
 ```
 `attach` records how to reach the session, so that mail which finds it not
-listening wakes it: such a turn starts `OWL: inbox <me> has N unread`.
+listening wakes it: such a turn starts `OWL: inbox <me> has N unread`. Run
+it after every `owl init`: init belongs to a new session and drops the
+wake-up of the one before.
 
 After `init`, no command needs your name: owl knows you by this
 directory, and inside tmux by your pane. Names follow one pattern (`owl
@@ -110,7 +112,7 @@ Mail is kept as ordinary mail, one Maildir per agent in
 explained in `owl help env` and `owl lane help env`.
 
 **A bug in owl itself, or an idea for it**, goes to the postmaster, a
-mailbox that is always there: `owl send postmaster -m "bug: ..."`. `owl
+mailbox nobody has to register: `owl send postmaster -m "bug: ..."`. `owl
 help report` says what to put in it. Then go on with your task.
 
 ## Roles

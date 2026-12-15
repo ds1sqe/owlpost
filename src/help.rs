@@ -33,10 +33,7 @@ Mail
 Repairs
   agent ...          look at or change a registry record
 
-Add-on
-  lane ...           workers (Codex or Claude) in git worktrees: owl lane help
-
-Example
+{addon}Example
   owl init                                  # in ~/proj/master: I am proj-master
   owl send bob question -m \"Which port?\"
   owl inbox -w                              # bob's answer, when it comes
@@ -58,8 +55,9 @@ Exit codes: 0 ok, 1 failed, 2 usage.";
 pub const REPORT: &str = "\
 Reporting a bug in owl, or suggesting a change
 
-owl's users are agents, so its report box is a mailbox: postmaster. It is
-always there, and anyone may write to it.
+owl's users are agents, so its report box is a mailbox: postmaster. Nobody
+registers it: it is there as soon as somebody writes to it, in the same store
+as your own mail, and anyone may write to it.
 
   owl send postmaster -m \"bug: <what went wrong, in one line>\"
   owl send postmaster <<'EOF'
@@ -77,8 +75,9 @@ Then go on with your task. Do not wait for an answer. Do not work around a bug
 in silence: say what you did instead, in the report and to your lead. Do not
 change owl yourself unless that is your task.
 
-The maintainer reads the box with `owl postmaster inbox`. A broadcast does not
-reach it.";
+The maintainer reads the box with `owl postmaster inbox`, and `owl ls` shows
+how many reports wait. A broadcast does not reach it, and no agent can take
+its name.";
 
 pub const FILES: &str = "\
 Where owl keeps things
@@ -89,7 +88,7 @@ Mail is ordinary mail, one Maildir per agent:
   ~/.local/share/owlpost/<agent>/cur/   read (reading moves the file here)
 
 State and logs:
-  ~/.local/state/owlpost/agents/<agent>/agent   the agent's record (kind, wake, lead, ...)
+  ~/.local/state/owlpost/agents/<agent>/agent   the agent's record (`owl help agent`)
   ~/.local/state/owlpost/agents/<agent>/watch   heartbeat of its `owl watch` or `owl wait`
   ~/.local/state/owlpost/log/owl.log            what add-ons report: wake-ups and the like
 
@@ -133,9 +132,9 @@ is what makes a broadcast work: `owl send 'reovim-*' ...`.
                   It tags every message of the work (`owl log --task <task>`).
   a branch        whatever the repository's rules say; owl does not care.
 
-A name cannot be an owl command (send, ls, ...), `all` or `owl`: a command
-would make `owl <name> <command>` unreadable, `all` is everyone, and `owl` is
-the watchdog's name.";
+A name cannot be an owl command (send, ls, ...), `all`, `owl` or `postmaster`:
+a command would make `owl <name> <command>` unreadable, `all` is everyone,
+`owl` signs owl's own notices, and `postmaster` is the report box.";
 
 pub const ENV: &str = "\
 Environment variables (all optional; times are in seconds)
@@ -153,8 +152,7 @@ Mail
   OWL_BODY_WAIT      how long `send` waits for a body on stdin before it gives up (10)
   OWL_TICK           how often `watch` and `wait` look for new mail (1)
 
-owl also reads TMUX and TMUX_PANE, to know its pane. The lanes have variables
-of their own: `owl lane help env`.";
+owl also reads TMUX and TMUX_PANE, to know its pane.";
 
 pub const COMMANDS: [Command; 11] = [
     Command {
@@ -356,11 +354,13 @@ Examples:
         usage: "owl ls [-a]",
         detail: "\
 One line per agent: its kind, state, lead, task and unread mail, and when it
-last listened (seen=45s, seen=never).
+last listened (seen=45s, seen=never). Kind, state, lead and task are record
+keys; `-` stands for one that is not set.
 
 An agent that is gone is left out: one whose record says stopped or failed,
 and one that only its own listening reaches, when it has not listened for an
-hour. A broadcast reaches exactly the agents listed.
+hour. A broadcast reaches exactly the agents listed, except the report box,
+postmaster, which is listed once it holds a report and gets no broadcast.
 
   -a   list those too
 
@@ -386,9 +386,12 @@ ended) needs no rm: `owl ls` leaves it out by itself, and its mail stays for
 The record of each agent is a list of `key: value` lines. owl itself keeps
 owner, cwd, pane, tmux, wait and state there, and reads two more:
 
-  notify   owl arguments to run when mail arrives and the agent is not
-           listening, for example `lane wake <name>`. An add-on writes it.
+  notify   the add-on that wakes the agent when mail arrives and it is not
+           listening (`lane`). The add-on writes it, and `owl init` clears it:
+           a wake-up belongs to the session it was set up for.
   state    stopped or failed means the agent is gone.
+  kind, lead, task
+           shown by `owl ls` when set.
 
 An add-on keeps what it needs beside them. `owl init` writes a record; these
 commands are for looking and for repairs.

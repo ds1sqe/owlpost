@@ -165,6 +165,9 @@ impl Ctx {
     /// My name, with an inbox to read.
     pub fn my_inbox(&self) -> Result<&str> {
         let me = self.me()?;
+        if me == crate::POSTMASTER {
+            self.store.report_box(me)?;
+        }
         if self.store.has_inbox(me) {
             Ok(me)
         } else {
@@ -182,9 +185,10 @@ pub fn is_command(word: &str) -> bool {
 }
 
 /// An agent may not be called like a command, or `owl <agent> <command>`
-/// could not be read. `owl` itself is the watchdog's name.
+/// could not be read. `owl` signs owl's own notices, `all` is everyone,
+/// and the report box belongs to nobody.
 pub fn check_free(name: &str) -> Result<()> {
-    if is_command(name) || matches!(name, "owl" | "all") {
+    if is_command(name) || matches!(name, "owl" | "all" | crate::POSTMASTER) {
         return Err(Error::Usage(format!(
             "{name} is an owl word and cannot be an agent's name"
         )));

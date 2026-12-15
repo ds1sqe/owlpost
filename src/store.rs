@@ -271,7 +271,7 @@ pub struct Outgoing<'a> {
 pub struct Store {
     /// The mailboxes.
     pub mail: PathBuf,
-    /// Records, heartbeats, the watchdog's files and the log.
+    /// Records, heartbeats and the log.
     pub state: PathBuf,
     /// Set when both sit under one folder the caller chose.
     pub root: Option<PathBuf>,
@@ -402,6 +402,14 @@ impl Store {
             .unwrap_or_default()
     }
 
+    /// Make the mailbox nobody registers, unless it is there.
+    pub fn report_box(&self, name: &str) -> Result<()> {
+        if self.has_inbox(name) {
+            return Ok(());
+        }
+        self.put(name, &[("owner", "human")])
+    }
+
     /// One key of an agent's record; empty when the key or the agent is absent.
     pub fn get(&self, agent: &str, key: &str) -> String {
         kv(&self.record(agent), key).to_string()
@@ -416,8 +424,8 @@ impl Store {
         for folder in ["tmp", "new", "cur"] {
             fs::create_dir_all(self.mailbox(agent).join(folder))?;
         }
-        // The watchdog and `lane start` both update a starting agent's
-        // record; without the lock one would write back the other's old keys.
+        // Two programs may update one record at the same time; without the
+        // lock one would write back the other's old keys.
         let lock = File::create(dir.join(".lock"))?;
         lock.lock()?;
         let mut record = self.record(agent);
@@ -427,8 +435,8 @@ impl Store {
             if !key_ok || value.contains('\n') {
                 return Err(Error::Usage(format!("bad key=value: {key}={value}")));
             }
-            // Paths are read later from other working directories.
-            if matches!(*key, "codex_home" | "cwd") && !value.is_empty() {
+            // A path is read later from other working directories.
+            if *key == "cwd" && !value.is_empty() {
                 set_kv(
                     &mut record,
                     key,
@@ -484,7 +492,22 @@ impl Store {
                 )));
             }
         }
-        let body = m.body.trim_end_matches('\n');
+        // The text is cleaned once, here, for every reader. Line ends
+        // become \n; any other control character, which could redraw a
+        // terminal or pass for a header in a mail tool, is replaced.
+        let body: String = m
+            .body
+            .replace("\r\n", "\n")
+            .chars()
+            .map(|c| match c {
+                '\n' | '\t' => c,
+                '\u{2028}' | '\u{2029}' => '\u{fffd}',
+                c if c.is_control() => '\u{fffd}',
+                c => c,
+            })
+            .collect();
+        // It starts with its first line: that line is its headline.
+        let body = body.trim();
         if body.is_empty() {
             return Err(Error::Usage("empty body".into()));
         }
@@ -690,7 +713,7 @@ mod tests {
             re: "",
             task: "t1",
             refs: "plan:t1,file:a.rs:4",
-            body: "\nWhich port?\nI would take 4700.\n",
+            body: "\n  \r\nWhich port?\r\nI would take\u{1b}[2J 4700.\n",
         };
         let id = store.send(&question).unwrap();
         assert!(
@@ -717,7 +740,9 @@ mod tests {
             m.raw
         );
         assert!(m.raw.contains("\nX-Owl-Refs: plan:t1, file:a.rs:4\n"));
-        assert_eq!(m.body(), "\nWhich port?\nI would take 4700.\n");
+        // Cleaned when saved: it starts at its first line, and no control
+        // character is left but the line ends.
+        assert_eq!(m.body(), "Which port?\nI would take\u{fffd}[2J 4700.\n");
         assert_eq!(m.read_at(), None);
 
         store.mark_read(m).unwrap();

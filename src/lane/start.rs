@@ -194,7 +194,7 @@ pub fn start(store: &Store, s: &Start) -> Result<String> {
                 &if transport == "monitor" {
                     String::new()
                 } else {
-                    format!("lane wake {}", s.name)
+                    crate::ADDON.to_string()
                 },
             ),
             ("state", "starting"),
@@ -204,7 +204,7 @@ pub fn start(store: &Store, s: &Start) -> Result<String> {
             ("cwd", &wt.to_string_lossy()),
             ("task", s.task),
             ("lead", s.lead),
-            ("codex_home", &home.to_string_lossy()),
+            ("codex_home", &util::realpath_m(&home).to_string_lossy()),
             ("thread", ""),
             ("epoch", ""),
             ("proven", ""),

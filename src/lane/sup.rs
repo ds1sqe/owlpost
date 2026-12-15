@@ -147,7 +147,8 @@ impl Sup<'_> {
             let record = self.store.record(&agent);
             let get = |key: &str| store::kv(&record, key);
             let state = get("state");
-            if matches!(state, "stopped" | "failed") {
+            // The report box is nobody: its mail waits for the maintainer.
+            if matches!(state, "stopped" | "failed") || agent == crate::POSTMASTER {
                 continue;
             }
             if get("owner") == "owl" && matches!(state, "starting" | "ok") {

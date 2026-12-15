@@ -36,8 +36,7 @@ cargo install owlpost                         # owl, with the lanes add-on
 cargo install owlpost --no-default-features   # only the mail: no dependency at all
 ```
 From a checkout: `cargo install --path .`
-```
-```
+
 Claude Code skills:
 ```
 /plugin marketplace add <path to this repo>

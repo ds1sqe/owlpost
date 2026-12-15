@@ -14,11 +14,18 @@ mod wake;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use crate::cli::{Args, Ctx, check_free, default_name};
+use crate::cli::{Args, Ctx, GLOBAL, check_free, default_name};
 use crate::help::page;
 use crate::{out, store, util};
 use error::{Error, Result};
 use help::{LANE_ENV, LANE_OVERVIEW, lane_command};
+
+/// What the mail's front page says about this add-on.
+pub const ABOUT: &str = "\
+Add-on
+  lane ...           workers (Codex or Claude) in git worktrees: owl lane help
+
+";
 
 /// The guides travel with the program, so a lane does not depend on where
 /// the repository is checked out.
@@ -39,7 +46,12 @@ fn skill_body(skill: &str) -> &str {
 /// options, if any, follow it. The lanes report their own errors and
 /// return the exit code, so nothing of theirs crosses into the mail.
 pub fn run(argv: &[String]) -> u8 {
-    match command(argv) {
+    // Global options may also come before the command.
+    let mut argv = argv.to_vec();
+    while argv.len() >= 2 && GLOBAL.contains(&argv[0].as_str()) {
+        argv.rotate_left(2);
+    }
+    match command(&argv) {
         Ok(code) => code,
         Err(e) => {
             if !matches!(e, Error::NoServer) {
@@ -177,6 +189,13 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
             a.at_most(0)?;
             let ctx = Ctx::new(&a);
             let me = ctx.my_inbox()?;
+            // A lane's worker is woken the way its lane set up.
+            let owner = ctx.store.get(me, "owner");
+            if !matches!(owner.as_str(), "" | "human") {
+                return Err(Error::Usage(format!(
+                    "{me} is run by {owner}; how it is woken is not yours to change"
+                )));
+            }
             let home = a
                 .value("--codex-home")
                 .map(String::from)
@@ -198,8 +217,8 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
                     ("kind", "codex"),
                     ("wake", "codex-queue"),
                     ("thread", &thread),
-                    ("codex_home", &home.to_string_lossy()),
-                    ("notify", &format!("lane wake {me}")),
+                    ("codex_home", &util::realpath_m(&home).to_string_lossy()),
+                    ("notify", crate::ADDON),
                 ],
             )?;
             out!(
@@ -231,7 +250,8 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
             let a = parse(&[], &[])?;
             a.at_most(1)?;
             let gap = util::env_u64("OWL_WAKE_GAP", 120);
-            out!(
+            // On stderr: `owl send` calls this, and its stdout is the id.
+            eprintln!(
                 "{}",
                 wake::wake(&Ctx::new(&a).store, a.pos(0, "<agent>")?, None, gap)?
             );

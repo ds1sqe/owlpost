@@ -9,7 +9,8 @@ mod store;
 mod util;
 
 /// The mailbox for reports about owl itself, as every mail system has one.
-/// It is made when first written to or read, and no broadcast reaches it.
+/// Nobody registers it: it is made when first written to or read, no
+/// broadcast reaches it, and it is never taken for gone.
 const POSTMASTER: &str = "postmaster";
 
 /// The one add-on: workers in lanes. Its module knows the mail; the mail
@@ -19,6 +20,7 @@ const ADDON: &str = "lane";
 mod lane;
 #[cfg(not(feature = "lane"))]
 mod lane {
+    pub const ABOUT: &str = "";
     pub fn run(_: &[String]) -> u8 {
         eprintln!(
             "owl: this owl was built without lanes; `cargo install owlpost` builds it with them"
@@ -30,7 +32,7 @@ mod lane {
 use std::collections::HashSet;
 use std::io::{IsTerminal, Read};
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
 use std::{env, fs, io, thread};
@@ -63,7 +65,8 @@ mod tests {
 }
 
 fn main() -> ExitCode {
-    match run(env::args().skip(1).collect()) {
+    let argv = env::args_os().skip(1);
+    match run(argv.map(|a| a.to_string_lossy().into_owned()).collect()) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("owl: {e}");
@@ -89,11 +92,8 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
         let name = &argv[0];
         let root = said("--root").and_then(|at| global.iter().chain(&argv).nth(at + 1));
         let store = open_store(root.map(String::as_str), &nearest_config());
-        if name == POSTMASTER {
-            store.put(POSTMASTER, &[("owner", "human")])?;
-        }
         if store::check_name("agent", name).is_err()
-            || !(store.registered(name) || store.has_inbox(name))
+            || !(name == POSTMASTER || store.registered(name) || store.has_inbox(name))
         {
             return Err(match help::nearest(name, &[]) {
                 Some(near) => {
@@ -108,7 +108,7 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
         global.extend(["--as".to_string(), argv.remove(0)]);
     }
     if argv.is_empty() {
-        eprintln!("{}", help::OVERVIEW);
+        eprintln!("{}", overview());
         return Ok(2);
     }
     let cmd = argv.remove(0);
@@ -139,9 +139,14 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
     })
 }
 
+/// The front page. What it says about the add-on is the add-on's own text.
+fn overview() -> String {
+    help::OVERVIEW.replace("{addon}", lane::ABOUT)
+}
+
 fn show_help(topic: Option<&str>) -> Result<u8> {
     match topic {
-        None => out!("{}", help::OVERVIEW),
+        None => out!("{}", overview()),
         Some("protocol") => out!("{}", PROTOCOL.trim_end()),
         Some(ADDON) => return Ok(lane::run(&["help".to_string()])),
         Some("files") => out!("{}", help::FILES),
@@ -328,6 +333,9 @@ fn init(ctx: &Ctx, a: &Args) -> Result<u8> {
     // its tmux pane (none outside tmux) are looked up every time.
     set.push(("cwd", cwd.to_string_lossy().into_owned()));
     set.push(("state", String::new()));
+    // A wake-up was set up for the session before this one, and would
+    // reach into it; whoever provides one sets it up again.
+    set.push(("notify", String::new()));
     let (server, pane) = here.clone().unwrap_or_default();
     for other in store.agents() {
         // This pane hosts one agent: whoever registered from it before is gone.
@@ -396,9 +404,9 @@ fn read_body() -> Result<String> {
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-/// Save a message, then wake the recipient. The message is what counts:
-/// once it is saved the exit code is 0, and a wake-up that did not get
-/// through is a line on stderr (the watchdog wakes again).
+/// Save a message, then see that the recipient hears of it. The message
+/// is what counts: once it is saved the exit code is 0, and a wake-up
+/// that did not get through is a line on stderr.
 /// The one message an id, or the start of one, names. Listings show the
 /// first eight characters of an id, so that much is enough.
 fn the_message(store: &Store, id: &str, mine: &str) -> Result<Message> {
@@ -441,6 +449,9 @@ fn unseen(store: &Store, name: &str) -> Option<Option<u64>> {
 /// its own listening reaches, when it has not listened for an hour.
 /// Nothing of a gone agent is deleted.
 fn gone(store: &Store, name: &str) -> bool {
+    if name == POSTMASTER {
+        return false;
+    }
     matches!(store.get(name, "state").as_str(), "stopped" | "failed")
         || (store.get(name, "notify").is_empty()
             && matches!(unseen(store, name), Some(Some(age)) if age > 3600))
@@ -469,8 +480,8 @@ fn glob(pattern: &str, name: &str) -> bool {
 /// or a pattern such as `reovim-*`) those of everyone here but me.
 fn recipients(store: &Store, to: &str, me: &str) -> Result<Vec<String>> {
     if to != "all" && !to.contains('*') {
-        if to == POSTMASTER && !store.has_inbox(to) {
-            store.put(POSTMASTER, &[("owner", "human")])?;
+        if to == POSTMASTER {
+            store.report_box(POSTMASTER)?;
         }
         return Ok(vec![to.to_string()]);
     }
@@ -580,12 +591,13 @@ fn post(ctx: &Ctx, a: &Args, to: &str, kind: Kind, re: Option<&Message>) -> Resu
 }
 
 /// Tell a recipient that is not listening. Its record may hold a `notify`
-/// line: owl arguments that an add-on wrote there, which owl runs as
-/// itself without knowing what they do. With none, the mail waits in the
-/// mailbox, and the sender is told so.
+/// line with the name of the add-on that wakes it; that add-on is handed
+/// `wake <name>`. With none, the mail waits in the mailbox, and the
+/// sender is told so.
 fn notify(store: &Store, to: &str, id: &str) {
-    let hook = store.get(to, "notify");
-    if hook.is_empty() {
+    // A record may name the add-on that wakes its agent. Only that word is
+    // taken from it: nothing a record says is run as a command.
+    if store.get(to, "notify") != ADDON {
         let last = match store.last_beat(to) {
             0 => "never".to_string(),
             beat => util::iso(beat),
@@ -597,38 +609,18 @@ fn notify(store: &Store, to: &str, id: &str) {
         );
         return;
     }
-    let root = store
-        .root
-        .as_ref()
-        .map(|r| r.to_string_lossy().into_owned());
-    let ran = env::current_exe().and_then(|owl| {
-        Command::new(owl)
-            .args(root.iter().flat_map(|r| ["--root", r.as_str()]))
-            .args(hook.split_whitespace())
-            .stdin(Stdio::null())
-            .output()
-    });
-    match ran {
-        Ok(out) => {
-            let said = [out.stdout, out.stderr].concat();
-            let said = String::from_utf8_lossy(&said);
-            if out.status.success() {
-                eprintln!("{}", said.trim_end());
-            } else {
-                eprintln!(
-                    "owl: saved {id}, but {to} was not woken: {}",
-                    said.trim_end()
-                );
-            }
-        }
-        Err(e) => eprintln!("owl: saved {id}, but the wake-up of {to} could not run: {e}"),
+    let mut argv = vec!["wake".to_string(), to.to_string()];
+    if let Some(root) = &store.root {
+        argv.extend(["--root".to_string(), root.to_string_lossy().into_owned()]);
+    }
+    if lane::run(&argv) != 0 {
+        eprintln!(
+            "owl: saved {id}, but {to} was not woken. Do not resend: `owl status {id}` says when \
+             it is read."
+        );
     }
 }
 
-/// How long a wait blocks: `--timeout`, else `$OWL_WAIT`, else what the
-/// agent chose at `init --wait`, else 100 s. An agent's shell call has a
-/// time limit of its own, so a bare wait must come back before it; 0 asks
-/// for no limit.
 fn wait_limit(ctx: &Ctx, flag: Option<&str>) -> Result<Option<u64>> {
     let limit = match flag {
         Some(t) => t
@@ -674,9 +666,6 @@ fn inbox(ctx: &Ctx, a: &Args) -> Result<u8> {
     Ok(0)
 }
 
-/// Report new unread mail: one line per batch, each message once. `once`
-/// returns at the first batch (`owl wait`). Every tick writes the watch
-/// heartbeat, which is how others know this agent can be woken.
 /// A message as it is shown: one line in the shape of a commit's first
 /// line, `kind(task): first line of the text`, after brackets that say
 /// who sent it, how long ago, its short id (what `owl reply` takes) and,
@@ -694,13 +683,8 @@ fn show(store: &Store, m: &Message) -> String {
     } else {
         format!("({})", m.task)
     };
-    let body = m.body().trim_end_matches('\n');
-    let mut lines = body.lines();
-    text += &format!(
-        " {}{scope}: {}",
-        m.kind,
-        lines.next().unwrap_or("").trim_end()
-    );
+    let mut lines = m.body().lines().skip_while(|l| l.trim().is_empty());
+    text += &format!(" {}{scope}: {}", m.kind, lines.next().unwrap_or("").trim());
     if !m.re.is_empty() {
         text += &match store.find(&m.re).first() {
             Some(asked) => {
@@ -741,6 +725,9 @@ enum Watch {
     Quietly,
 }
 
+/// Report new unread mail: one line per batch, each message once. Every
+/// tick writes the watch heartbeat, which is how others know this agent
+/// is listening.
 fn watch(ctx: &Ctx, mode: Watch, timeout: Option<u64>) -> Result<u8> {
     let me = ctx.my_inbox()?;
     let beat = ctx.store.heartbeat(me);
@@ -821,7 +808,7 @@ fn status(store: &Store, me: Option<(&str, &str)>) -> Result<u8> {
                 let then = if get("notify").is_empty() {
                     "mail waits until `owl watch` (under Monitor) or `owl inbox -w` runs"
                 } else {
-                    "senders then run its wake-up hook"
+                    "a sender then has its wake-up hook wake it"
                 };
                 out!("listen  no: nothing listens for {me} (last: {last}); {then}");
             }
@@ -945,6 +932,12 @@ fn remove(store: &Store, name: &str) -> Result<()> {
     if !matches!(state.as_str(), "" | "stopped" | "failed") {
         return Err(Error::Usage(format!(
             "{name} still runs (state {state}): stop it first"
+        )));
+    }
+    let reports = store.unread(name).len();
+    if name == POSTMASTER && reports > 0 {
+        return Err(Error::Usage(format!(
+            "{name} holds {reports} unread reports for the maintainer: `owl {name} inbox` first"
         )));
     }
     Ok(store.remove(name)?)

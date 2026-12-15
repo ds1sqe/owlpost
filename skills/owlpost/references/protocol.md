@@ -111,8 +111,9 @@ once per recipient, with the same id and the address as typed in `To`,
 into the mailbox of every agent it names who is here, the sender left
 out. Here means: not stopped or failed, and not an agent without a
 `notify` line that has not listened for an hour (`owl ls` lists exactly
-these). The report box, `postmaster`, gets no broadcast. A reply to a broadcast goes to its sender
-alone. A broadcast needs no `ack` unless it gives an order.
+these, and the report box, `postmaster`, which gets no broadcast). A
+reply to a broadcast goes to its sender alone. A broadcast needs no `ack`
+unless it gives an order.
 
 | kind | sent by | meaning |
 |---|---|---|
@@ -153,10 +154,15 @@ agent whose heartbeat is under 10 s old and not closed is **listening**:
 it sees new mail itself and nothing else is done.
 
 For an agent that is not listening the mail does one thing: it looks for
-a `notify` line in the agent's record and runs it. The line holds owl
-arguments, written by whoever made the agent reachable; the lanes write
-`notify: lane wake <name>`. Without one the mail waits in the mailbox and
-the sender is told so.
+a `notify` line in the agent's record, which names the add-on that wakes
+the agent, and hands that add-on `wake <name>`. The lanes write `notify:
+lane`. Nothing else a record says is run. Without the line the mail waits
+in the mailbox and the sender is told so. `owl init` clears the line: a
+wake-up belongs to the session it was set up for.
+
+The text of a message is cleaned when it is saved: line ends become `\n`,
+blank lines before the first line go, and every other control character
+is replaced, so that no text can redraw a terminal or pass for a header.
 
 `owl lane wake` is the fallback of the lanes, by the `wake` key of the
 record. A wake-up says only "you have unread mail". One coalesced wake
@@ -235,8 +241,9 @@ its `hello` back, so the next start's worker reads exactly one.
 
 ## Reports
 A bug in owl itself, or an idea for it, is a message to `postmaster`, a
-mailbox that is made when first written to. `owl help report` says what a
-report holds. The maintainer reads it with `owl postmaster inbox`.
+mailbox nobody registers: it is there as soon as somebody writes to it,
+and no agent can take its name. `owl help report` says what a report
+holds. The maintainer reads it with `owl postmaster inbox`.
 
 ## Record
 When a task ends, the lead keeps the task's messages

@@ -72,7 +72,7 @@ first eight characters of an id are enough. A one-line body can go in
 `-m "<text>"` instead of stdin. Without either, `send` and `reply`
 refuse; they do not wait.
 
-A message whose `To` is `all@owl` or a pattern (`reovim-*@owl`) went to
+A message marked `[ to all ]` or with a pattern (`[ to reovim-* ]`) went to
 many agents. Read it; it needs no `ack` unless it tells you to do
 something.
 
