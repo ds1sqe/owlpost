@@ -162,7 +162,11 @@ pub struct Message {
     pub name: String,
     pub id: String,
     pub from: String,
+    /// The agent whose mailbox it lies in.
     pub to: String,
+    /// The To header: that agent, or the address of a broadcast (`all`,
+    /// `reovim-*`).
+    pub addr: String,
     pub kind: String,
     pub task: String,
     pub re: String,
@@ -200,12 +204,10 @@ impl Message {
                 .find(|(k, _)| k.eq_ignore_ascii_case(key))
                 .map_or("", |(_, v)| v.trim())
         };
-        let (from, to, re) = (
-            local(header("From")),
-            local(header("To")),
-            local(header("In-Reply-To")),
-        );
-        let (from, to, re) = (from.to_string(), to.to_string(), re.to_string());
+        let (from, re) = (local(header("From")), local(header("In-Reply-To")));
+        let (from, re) = (from.to_string(), re.to_string());
+        let addr = local(header("To")).to_string();
+        let to = path.parent()?.parent()?.file_name()?.to_str()?.to_string();
         let (kind, task) = (
             header("X-Owl-Kind").to_string(),
             header("X-Owl-Task").to_string(),
@@ -216,6 +218,7 @@ impl Message {
             id,
             from,
             to,
+            addr,
             kind,
             task,
             re,
@@ -241,6 +244,7 @@ impl Message {
 
 pub struct Outgoing<'a> {
     pub from: &'a str,
+    /// One agent, or the address of a broadcast (`all`, `reovim-*`).
     pub to: &'a str,
     pub kind: Kind,
     /// Empty when the message answers nothing.
@@ -319,6 +323,15 @@ impl Store {
     /// Seconds since the epoch of the last heartbeat; 0 when there was none.
     pub fn last_beat(&self, agent: &str) -> u64 {
         util::mtime_secs(&self.heartbeat(agent))
+    }
+
+    /// The agent's own watch or wait is running: its heartbeat (rewritten
+    /// every second) is under 10 s old and was not closed. A wait that
+    /// returns closes it, and one that was killed goes stale in 10 s, so
+    /// nobody takes the agent for listening long after it has stopped.
+    pub fn listening(&self, agent: &str) -> bool {
+        util::now().saturating_sub(self.last_beat(agent)) < 10
+            && fs::read_to_string(self.heartbeat(agent)).is_ok_and(|beat| beat.trim() != "off")
     }
 
     /// Written at each wake attempt: its time and transport.
@@ -424,8 +437,24 @@ impl Store {
     /// The Maildir way: written and synced in `tmp/`, then renamed into
     /// `new/`, so it is whole and on disk when this returns.
     pub fn send(&self, m: &Outgoing) -> Result<String> {
+        self.cast(m, &[m.to])
+    }
+
+    /// Deliver one message into several mailboxes: a broadcast. Every copy
+    /// has the same id and names `m.to` in its To header.
+    pub fn cast(&self, m: &Outgoing, boxes: &[&str]) -> Result<String> {
         check_name("agent", m.from)?;
-        check_name("agent", m.to)?;
+        // What goes into a header is checked here, so no line can be forged.
+        if !m
+            .to
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'*')
+        {
+            return Err(Error::Usage(format!("bad address: {}", m.to)));
+        }
+        if m.refs.chars().any(char::is_control) {
+            return Err(Error::Usage("bad --refs".into()));
+        }
         if !m.task.is_empty() {
             check_name("task", m.task)?;
         }
@@ -436,13 +465,14 @@ impl Store {
         if !m.re.is_empty() && !util::is_uuid(m.re) {
             return Err(Error::Usage(format!("bad --re id: {}", m.re)));
         }
-        let mailbox = self.mailbox(m.to);
-        if !self.has_inbox(m.to) {
-            return Err(Error::Usage(format!(
-                "unknown agent: {} (no mailbox {})",
-                m.to,
-                mailbox.display()
-            )));
+        for to in boxes {
+            check_name("agent", to)?;
+            if !self.has_inbox(to) {
+                return Err(Error::Usage(format!(
+                    "unknown agent: {to} (no mailbox {})",
+                    self.mailbox(to).display()
+                )));
+            }
         }
         let body = m.body.trim_end_matches('\n');
         if body.is_empty() {
@@ -485,12 +515,15 @@ impl Store {
 
         // Nanoseconds in the stamp keep same-second sends in order.
         let name = format!("{}-{id}", util::stamp_now());
-        let (tmp, new) = (mailbox.join("tmp").join(&name), mailbox.join("new"));
-        let mut f = File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, new.join(&name))?;
-        File::open(&new)?.sync_all()?; // the rename itself must survive a crash
+        for to in boxes {
+            let mailbox = self.mailbox(to);
+            let (tmp, new) = (mailbox.join("tmp").join(&name), mailbox.join("new"));
+            let mut f = File::create(&tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            fs::rename(&tmp, new.join(&name))?;
+            File::open(&new)?.sync_all()?; // the rename itself must survive a crash
+        }
         Ok(id)
     }
 
@@ -524,6 +557,27 @@ impl Store {
     }
 
     /// Take back a message nobody has read (a failed start's hello).
+    /// Forget an agent: its record and its mailbox, mail included.
+    pub fn remove(&self, agent: &str) -> io::Result<()> {
+        for dir in [self.agent_state(agent), self.mailbox(agent)] {
+            match fs::remove_dir_all(dir) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Change keys of an agent that exists. Unlike `put` it never brings
+    /// back one that was removed meanwhile.
+    pub fn update(&self, agent: &str, pairs: &[(&str, &str)]) -> Result<()> {
+        if self.registered(agent) {
+            self.put(agent, pairs)
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn retract(&self, agent: &str, id: &str) {
         for p in files_in(&self.mailbox(agent).join("new")) {
             if name_and_id(&p).is_some_and(|(_, i)| i == id) {

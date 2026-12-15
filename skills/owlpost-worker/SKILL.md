@@ -17,17 +17,17 @@ lead reviews and merges. Your first prompt names:
 
 Every command is `owl <command>` with nothing in front: the lane already
 told owl who you are (`.owl/config` in your worktree). `owl status` shows
-it; if it does not name you, add `--as <AGENT>` to each command. The wire
-format is `owl help protocol`.
+it; if it does not name you, say your name first on each command:
+`owl <AGENT> inbox`. The wire format is `owl help protocol`.
 
 ## First turn: handshake only
 1. `owl inbox` and read the `hello`.
-2. Claude workers only: start the Monitor tool on `owl watch` and re-arm
-   it whenever it expires. With no Monitor tool (you are a subagent), you
-   wait with `owl wait --timeout 600` instead; see step 4.
-3. Reply. `send` saves the message and wakes the lead:
+2. Claude workers only: start the Monitor tool on `owl watch` and start
+   it again whenever it expires. With no Monitor tool (you are a
+   subagent), you listen with `owl inbox -w` instead; see step 4.
+3. Reply to the hello; the reply is saved and the lead is woken:
    ```bash
-   owl send <LEAD> hello-ack --re <HELLO> <<EOF
+   owl reply <HELLO> <<EOF
    epoch: $(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
    kind: codex
    transports: tmux
@@ -37,8 +37,8 @@ format is `owl help protocol`.
 4. Write `WORKING setup` to `DIR/status` and **end the turn**. The lead
    proves your wake-up by sending a note; that wake starts the work.
    A subagent cannot be woken once its turn ends, so it does not end the
-   turn: it runs `owl wait --timeout 600` (again when it times out), and
-   reads its inbox when the wait returns. It waits the same way after
+   turn: it runs `owl inbox -w`, which waits for mail and prints it (run
+   it again when it comes back empty). It waits the same way after
    `done`, for a `fix`, `rebase` or `stop`.
 
 ## Messages
@@ -56,10 +56,18 @@ message's id. Your task is added by itself.
 owl send <LEAD> question --refs "plan:<task>,file:src/a.rs:40" <<'EOF'
 <one decision you need, what you recommend, what you keep doing meanwhile>
 EOF
+owl reply <id> -m "I will append the mark in a new commit."   # the ack
 ```
 
-A one-line body can go in `-m "<text>"` instead of stdin. Without either,
-`send` refuses; it does not wait.
+`owl reply <id>` answers a message you received: it goes to its sender,
+and after an `answer`, `fix`, `rebase` or `stop` it is your `ack`. The
+first eight characters of an id are enough. A one-line body can go in
+`-m "<text>"` instead of stdin. Without either, `send` and `reply`
+refuse; they do not wait.
+
+A message whose `To` is `all@owl` or a pattern (`reovim-*@owl`) went to
+many agents. Read it; it needs no `ack` unless it tells you to do
+something.
 
 If `send` says the recipient was not woken, the message is saved all the
 same: do not send it again. `owl status <id>` says whether it was read,
@@ -67,7 +75,7 @@ and the watchdog wakes the recipient again.
 
 | You send | When |
 |---|---|
-| `ack` (`--re` = lead msg id) | for each `answer`, `fix`, `rebase`, `stop`; body = what you will do |
+| `ack` (`owl reply <id>`) | for each `answer`, `fix`, `rebase`, `stop`, before you start on it; body = what you will do |
 | `question` | the brief does not decide something; keep working on what does not depend on it |
 | `blocked` | you cannot continue at all; say why and what would unblock it |
 | `done` | finished: name the commit, point at `DIR/report.md` |
@@ -99,7 +107,10 @@ are typed wake-ups: strip them and read your inbox.
 - `DIR/report.md`, written before `done` or `blocked`: commits; what
   changed and why; verification with exact commands and counts; live
   evidence; deviations from the brief with the message ids that allowed
-  them; anything pending or found out of scope.
+  them; anything pending or found out of scope. Write it with your file
+  tool, or with a quoted heredoc (`<<'EOF'`): an unquoted one eats every
+  backtick and `$`. Read it back before you send `done`; the lead reads
+  it as soon as `done` arrives.
 - Then send the `done`/`blocked` message and update status. Stay open:
   the lead may send `fix` or `rebase`.
 

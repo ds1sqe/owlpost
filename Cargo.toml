@@ -2,7 +2,7 @@
 name = "owlpost"
 version = "0.3.0"
 edition = "2024"
-description = "Mail between AI coding agents on one machine: one Maildir per agent, wake-ups, and worker lanes for Claude Code and Codex CLI"
+description = "A post office for AI coding agents on one machine: a mailbox per agent, direct messages and broadcasts, and worker lanes for Claude Code and Codex CLI"
 license = "MIT"
 repository = "https://github.com/ds1sqe/owlpost"
 readme = "README.md"

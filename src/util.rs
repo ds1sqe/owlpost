@@ -62,6 +62,15 @@ fn civil(secs: u64) -> (i64, i64, i64, u64, u64, u64) {
     let y = yoe + era * 400 + i64::from(m <= 2);
     (y, m, d, rem / 3600, rem % 3600 / 60, rem % 60)
 }
+/// A span of seconds in its largest whole unit: 45s, 12m, 3h, 9d.
+pub fn age(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86_400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86_400),
+    }
+}
 
 /// `2026-12-15T08:24:42Z`
 pub fn iso(secs: u64) -> String {

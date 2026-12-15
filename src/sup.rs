@@ -182,7 +182,7 @@ impl Sup<'_> {
         if self.alive(agent) {
             self.track(agent).down_since = None;
             if !was.is_empty() && was != "ok" {
-                let _ = self.store.put(agent, &[("health", "ok")]);
+                let _ = self.store.update(agent, &[("health", "ok")]);
                 self.tell(agent, &format!("recovered (was {was})"));
             }
             return "ok".into();
@@ -196,7 +196,7 @@ impl Sup<'_> {
             was
         };
         if health != was {
-            let _ = self.store.put(agent, &[("health", health)]);
+            let _ = self.store.update(agent, &[("health", health)]);
             // A Monitor re-arm gap looks like suspect; bother a lead-less
             // agent's human only when it is unreachable.
             if health == "suspect" && lead.is_empty() {

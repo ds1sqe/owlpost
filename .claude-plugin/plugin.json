@@ -1,7 +1,7 @@
 {
   "name": "owlpost",
   "version": "0.3.0",
-  "description": "Mail between agents on one machine, with the owl command: Claude Code and Codex CLI sessions lead, work or talk as peers. One Maildir per agent; wake-ups through tmux, codex queue and Monitor, never typing into a human's pane.",
+  "description": "A post office for AI agents on one machine, with the owl command: every Claude Code or Codex CLI session has a mailbox, watches it itself, and writes to one agent or to many. Worker lanes on top; tmux only as a fallback wake-up, never typing into a human's input.",
   "author": { "name": "ds1sqe" },
   "license": "MIT",
   "keywords": ["codex", "claude", "multi-agent", "maildir", "orchestration", "worktree", "tmux"],

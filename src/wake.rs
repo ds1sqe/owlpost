@@ -16,13 +16,14 @@ pub fn is_epoch(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Wake `agent` over its recorded transport, or over `via` (the watchdog's
-/// fallback).
+/// Wake `agent`. One that listens (its own `watch` or `wait` wrote a
+/// heartbeat in the last 30 s) needs nothing more. For one that does not,
+/// the transport in its record is the fallback, or `via` (the watchdog's):
 ///
 /// - `tmux`: types `\OWL{1:owl:<epoch>:<id>}LWO/` into the agent's
 ///   owl-owned pane, only when its input box is empty.
 /// - `codex-queue`: `codex queue` into the agent's thread.
-/// - `monitor`: the agent's own watch delivers, if its heartbeat is fresh.
+/// - `monitor`: none; the mail waits until the agent listens again.
 ///
 /// No second wake goes out while the last one is unconsumed (no receipt
 /// since) and younger than `gap` seconds: the agent reads its whole inbox
@@ -73,6 +74,16 @@ fn attempt(store: &Store, agent: &str, via: Option<&str>, gap: u64) -> Result<St
     };
     let still_pending = || Ok(format!("{agent}: previous wake still pending"));
     let recorded = store.get(agent, "wake");
+
+    // An agent that listens sees the mail itself: its own watch or wait is
+    // running. The recorded transport is the fallback for one that does not.
+    let beat = store.last_beat(agent);
+    // No wake is recorded for it: should the listening have ended
+    // unseen (a wait that was killed), the next attempt must not be held
+    // back as "still pending".
+    if via.is_none() && store.listening(agent) {
+        return Ok(format!("{agent}: its watch delivers ({line})"));
+    }
 
     match via.unwrap_or(&recorded) {
         "tmux" => {
@@ -146,11 +157,6 @@ fn attempt(store: &Store, agent: &str, via: Option<&str>, gap: u64) -> Result<St
             }
         }
         "monitor" => {
-            let beat = store.last_beat(agent);
-            if now.saturating_sub(beat) < 30 {
-                record("monitor")?;
-                return Ok(format!("{agent}: its watch delivers ({line})"));
-            }
             let last = if beat == 0 {
                 "never".to_string()
             } else {

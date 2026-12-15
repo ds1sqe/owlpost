@@ -1,10 +1,12 @@
 # owlpost protocol (v4)
 
 Agents (Claude Code or Codex CLI sessions, or anything that can run a
-command) exchange mail as files. **The letter is the file; a wake-up is
-only the owl tapping at the window.** A lost, repeated or garbled wake-up
-costs a delay, never a message. Any pairing works: Claude or Codex on
-either side, lead and worker within a task, or peers.
+command) exchange mail as files. Each agent has a mailbox and watches it
+itself; talking is writing into another agent's mailbox, one agent's or
+many at once. **The letter is the file; a wake-up is only the owl tapping
+at the window.** A lost, repeated or garbled wake-up costs a delay, never
+a message. Any pairing works: Claude or Codex on either side, lead and
+worker within a task, or peers.
 
 Everything is done with one command, `owl`.
 
@@ -33,8 +35,16 @@ below) puts both under one folder instead: `<dir>/mail` and
 
 `owl` finds the caller's name from `--as`, else `$OWL_AGENT`, else the
 agent that ran `owl init` in the caller's tmux pane, else the nearest
-`.owl/config` above the current directory. `owl init <name>` writes that
-file; `owl lane start` writes it in a worker's worktree.
+`.owl/config` above the current directory. `owl init` writes that file;
+`owl lane start` writes it in a worker's worktree. `owl <name> <command>`
+is short for `--as <name>`, for an agent that exists: one that shares its
+directory and pane with others (a subagent) names itself that way on
+every call. A name is therefore never an `owl` command word, `owl` or
+`all`.
+
+Names say where an agent works: a session is `<repo>-<worktree>`, a lane
+worker `<repo>-<worktree>-<task>`; `owl init` and `owl lane start` build
+them when no name is given.
 
 A lane's `.owl/` is also its task dir, called `DIR` below; owl adds it to
 the repository's `.git/info/exclude`. Task artifacts stay there:
@@ -49,7 +59,7 @@ mail, so any mail tool can open a mailbox:
 
 ```text
 From: <agent>@owl
-To: <agent>@owl
+To: <agent>@owl                         or a broadcast address: all@owl, reovim-*@owl
 Date: Tue, 15 Dec 2026 08:24:42 +0000
 Message-ID: <<id>@owl>                  the id is a UUID (v4)
 In-Reply-To: <<id>@owl>                 the message this answers ("re")
@@ -66,10 +76,26 @@ Content-Transfer-Encoding: 8bit
 <body: plain text, as short as the point allows>
 ```
 
-Write them with `owl send`. It delivers the Maildir way (written and
-synced in `tmp/`, renamed into `new/`) and then wakes the recipient. Once
-the message is delivered the command succeeds, whether or not the wake
-got through.
+Only an agent (one with a mailbox) can write, so that it can be answered.
+Write them with `owl send <to>`, or `owl reply <id>` to answer one: the
+answer goes to its sender, carries its task, and its kind follows from
+what is answered (a question gets an `answer`; an answer, fix, rebase or
+stop an `ack`; a hello a `hello-ack`; anything else a `note`). Delivery
+is the Maildir way (written and synced in `tmp/`, renamed into `new/`),
+then the recipient is woken. Once the message is delivered the command
+succeeds, whether or not the wake got through.
+
+Wherever an id is given (`--re`, `reply`, `status`), its first characters
+are enough when they name one message; listings show eight.
+
+**Broadcast.** `<to>` may name many agents: `all`, or a pattern in which
+`*` stands for any run of characters (`reovim-*`). The message is written
+once per recipient, with the same id and the address as typed in `To`,
+into the mailbox of every agent it names who is here, the sender left
+out. Here means: not a stopped or failed lane, and not an agent with
+`wake: monitor` that has not listened for an hour (`owl ls` lists exactly
+these). A reply to a broadcast goes to its sender
+alone. A broadcast needs no `ack` unless it gives an order.
 
 | kind | sent by | meaning |
 |---|---|---|
@@ -94,7 +120,7 @@ Delivery is at least once.
   first, and moves each to `cur/` after printing it. That move is the
   receipt.
 - `owl status <id>` tells a sender whether its message was read, and
-  when, without reading anything.
+  when, without reading anything; for a broadcast, one line per mailbox.
 - Read the whole unread set on every wake-up, at start and at each phase
   change. A wake-up never needs to be acked.
 - Order is the file name's timestamp; causality is `In-Reply-To` and
@@ -102,19 +128,25 @@ Delivery is at least once.
 - Acting twice on `fix`, `rebase` or `stop` must be harmless.
 
 ## Wake-ups
-A wake-up says only "you have unread mail". One coalesced wake per
-recipient: while a wake is pending and younger than the backoff, a new
-message does not wake again. Event text names sender, kind and id for the
-human; the file wins if they differ. Every attempt is a line in
+An agent listens to its own mailbox: `owl watch` (under Claude's Monitor
+tool), or `owl wait` and `owl inbox -w`, which block until mail comes.
+While one of them runs it rewrites the agent's `watch` heartbeat every
+second, and a wait that returns closes it (the file then says `off`). An
+agent whose heartbeat is under 10 s old and not closed is **listening**:
+it sees new mail itself and nothing else is done.
+
+For an agent that is not listening there is a fallback, named by `wake`
+in its record. A wake-up says only "you have unread mail". One coalesced
+wake per recipient: while a wake is pending and younger than the backoff,
+a new message does not wake again. Event text names sender, kind and id
+for the human; the file wins if they differ. Every attempt is a line in
 `log/owl.log`.
 
-Transports, by recipient:
-
-| recipient | wake | when it cannot get through |
+| recipient that is not listening | fallback (`wake`) | when it cannot get through |
 |---|---|---|
-| Codex worker in an owl-owned pane | the marker below, typed into its pane only when its input box is empty (Tab while busy) | note to its lead |
-| Codex in a pane a human types in, or with no pane | `CODEX_HOME=<home> codex queue --thread <uuid> --message <wake>` | alert on its own terminal; never typed |
-| Claude, or any agent with `wake: monitor` | its own `owl watch` (under Monitor) or `owl wait`, which writes the heartbeat | note to its lead, or an alert if it has none; never typed |
+| Codex worker in an owl-owned pane | `tmux`: the marker below, typed into its pane only when its input box is empty (Tab while busy) | note to its lead |
+| Codex in a pane a human types in, or with no pane | `codex-queue`: `CODEX_HOME=<home> codex queue --thread <uuid> --message <wake>` | alert on its own terminal; never typed |
+| Claude, or any other agent | `monitor`: none; the mail waits until it listens again | note to its lead, or an alert if it has none; never typed |
 
 A pane is `owner: owl` (started by `owl lane start` in tmux, no human
 typing) or `owner: human`; owl never types into a human pane. A Codex

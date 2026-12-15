@@ -5,7 +5,11 @@ use std::io;
 /// tell "you called it wrong" from "it could not be done".
 #[derive(Debug)]
 pub enum Error {
-    /// Bad arguments, a bad name or an unknown agent: exit 2.
+    /// The command line could not be read: exit 2, shown with the
+    /// command's synopsis.
+    Syntax(String),
+    /// A bad name, an unknown agent or a call that makes no sense here:
+    /// exit 2.
     Usage(String),
     /// The command could not do its work: exit 1.
     Failed(String),
@@ -20,7 +24,7 @@ pub enum Error {
 impl Error {
     pub fn code(&self) -> u8 {
         match self {
-            Error::Usage(_) => 2,
+            Error::Syntax(_) | Error::Usage(_) => 2,
             Error::Failed(_) | Error::Rpc(_) => 1,
             Error::NotDelivered(_) => 3,
             Error::NoServer => 4,
@@ -31,9 +35,11 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Error::Usage(m) | Error::Failed(m) | Error::Rpc(m) | Error::NotDelivered(m) => {
-                f.write_str(m)
-            }
+            Error::Syntax(m)
+            | Error::Usage(m)
+            | Error::Failed(m)
+            | Error::Rpc(m)
+            | Error::NotDelivered(m) => f.write_str(m),
             Error::NoServer => f.write_str("no shared Codex server for that home"),
         }
     }

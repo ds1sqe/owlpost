@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "owlpost",
-      "description": "Lead, worker and peer protocol for Claude and Codex agents: lanes, inboxes, wake-ups and a watchdog.",
+      "description": "A post office for Claude and Codex agents on one machine: a mailbox each, direct messages and broadcasts, worker lanes and a watchdog.",
       "source": "./",
       "category": "productivity"
     }

@@ -77,6 +77,58 @@ pub fn thread(home: &Path, cwd: &Path, since: u64) -> Option<String> {
     util::is_uuid(id).then(|| id.to_string())
 }
 
+/// The name a lane gets when none is given: `<repo>-<worktree>-<task>`,
+/// so `tmux ls` and `owl agent ls` say what each worker is on.
+pub fn default_name(worktree: &Path, task: &str) -> String {
+    let wt = fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    // Named after the worktree, also from a folder inside it.
+    let wt = util::out(
+        "git",
+        &["-C", &wt.to_string_lossy(), "rev-parse", "--show-toplevel"],
+    )
+    .map_or(wt, PathBuf::from);
+    let base = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    // The repository is named by its remote; without one, by its main
+    // checkout, or by the folder above it when that is only called master.
+    let remote = util::out(
+        "git",
+        &["-C", &wt.to_string_lossy(), "remote", "get-url", "origin"],
+    )
+    .map(|url| {
+        let url = url.trim_end_matches('/').trim_end_matches(".git");
+        url.rsplit(['/', ':'])
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    })
+    .filter(|name| !name.is_empty());
+    let repo = remote.unwrap_or_else(|| {
+        let root = repo_root(&wt);
+        match base(&root).as_str() {
+            "master" | "main" | "trunk" => root.parent().map(base).unwrap_or_default(),
+            name => name.to_string(),
+        }
+    });
+    let mut name = String::new();
+    // A checkout that is called like its repository is not named twice.
+    let folder = Some(base(&wt)).filter(|f| *f != repo).unwrap_or_default();
+    for c in format!("{repo}-{folder}-{task}").to_lowercase().chars() {
+        let c = if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            c
+        } else {
+            '-'
+        };
+        if c != '-' || !(name.is_empty() || name.ends_with('-')) {
+            name.push(c);
+        }
+    }
+    name.trim_end_matches('-').to_string()
+}
+
 /// Keep `.owl/` out of `git status` without touching a tracked file.
 pub fn git_exclude(dir: &Path) {
     let d = dir.to_string_lossy();
@@ -482,6 +534,8 @@ fn bring_up(
         )));
     };
     *acked = true;
+    // The start has used this reply; it is not mail for the lead to read.
+    store.mark_read(&ack)?;
     if codex && thread.is_empty() {
         return Err(Error::Failed(format!(
             "no Codex thread found for {}; {look}",
@@ -495,8 +549,8 @@ fn bring_up(
         .map_or("", str::trim);
     if !wake::is_epoch(epoch) {
         return Err(Error::Failed(format!(
-            "hello-ack from {name} has no valid epoch: {}",
-            ack.path.display()
+            "hello-ack {} from {name} has no valid epoch",
+            ack.short()
         )));
     }
     store.put(name, &[("epoch", epoch), ("state", "ok")])?;
@@ -511,8 +565,11 @@ fn bring_up(
         refs: "",
         body: "Transport check: read your inbox; no reply needed.",
     })?;
+    // The proof is of the fallback itself, so it is used even while the
+    // worker happens to be listening. `monitor` has none to use.
+    let via = Some(transport).filter(|t| *t != "monitor");
     for _ in 0..18 {
-        let _ = wake::wake(store, name, None, 60);
+        let _ = wake::wake(store, name, via, 60);
         for _ in 0..10 {
             if !store.is_unread(name, &note) {
                 store.put(

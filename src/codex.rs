@@ -284,6 +284,6 @@ pub fn stop(home: &Path, thread: &str) -> Result<Vec<String>> {
         did.push(format!("interrupted {turn}"));
     }
     server.call("thread/archive", json!({"threadId": thread}))?;
-    did.push(format!("archived {thread}"));
+    did.push(format!("archived Codex thread {thread}"));
     Ok(did)
 }
