@@ -312,8 +312,9 @@ fn init(ctx: &Ctx, a: &Args) -> Result<u8> {
     if bind && taken {
         return Err(Error::Usage(format!(
             "this directory is bound to agent {bound}. For a second agent here: `owl init {name} --no-bind`, \
-             then pass --as {name} (or OWL_AGENT={name}) on each call. A separate session in its own tmux \
-             pane needs neither"
+             then pass --as {name} (or OWL_AGENT={name}) on each call; if it is no subagent of {bound}, \
+             `owl agent set {name} lead=` afterwards. A separate session in its own tmux pane needs none \
+             of this"
         )));
     }
     let known = store.registered(name);
@@ -359,15 +360,21 @@ fn init(ctx: &Ctx, a: &Args) -> Result<u8> {
     }
     // Its lead is the agent that is told when this one leaves mail unread.
     // A subagent's is the session it shares a pane and a directory with:
-    // whoever this call would be without the name. That default is given
-    // once; a `lead` line already in the record, even an empty one, stays.
-    let has_lead = store.record(name).iter().any(|(key, _)| key == "lead");
+    // whoever this call would be without the name, looked up on every
+    // init as its directory is. An empty `lead` line says it has none.
+    let none = store
+        .record(name)
+        .iter()
+        .any(|(key, value)| key == "lead" && value.is_empty());
     let lead = match a.value("--lead") {
         Some(lead) if !store.registered(lead) => {
             return Err(Error::Usage(format!("unknown agent: {lead}")));
         }
         Some(lead) => Some(lead),
-        None if no_bind && !has_lead => ctx.me().ok().filter(|me| store.registered(me)),
+        None if no_bind && !none => ctx
+            .me()
+            .ok()
+            .filter(|me| store.registered(me) && !gone_for_good(store, me)),
         None => None,
     };
     if let Some(lead) = lead.filter(|lead| *lead != name) {
@@ -461,12 +468,13 @@ fn unseen(store: &Store, name: &str) -> Option<Option<u64>> {
     }
 }
 
-/// Gone: an agent whose record says stopped or failed, and one that only
-/// its own listening reaches, when it has not listened for an hour.
-/// Nothing of a gone agent is deleted.
 fn gone_for_good(store: &Store, name: &str) -> bool {
     matches!(store.get(name, "state").as_str(), "stopped" | "failed")
 }
+
+/// Gone: an agent whose record says stopped or failed, and one that only
+/// its own listening reaches, when it has not listened for an hour.
+/// Nothing of a gone agent is deleted.
 fn gone(store: &Store, name: &str) -> bool {
     if name == POSTMASTER {
         return false;

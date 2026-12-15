@@ -177,7 +177,9 @@ Then watch your mailbox: `owl watch` under Monitor (Claude Code), or
   --lead <agent>        who is told when you leave mail unread and nothing
                         wakes you. With --no-bind it is, left out, the agent
                         this directory or pane belongs to: the session that
-                        spawned you. `owl agent set <name> lead=` for none.
+                        spawned you (looked up on every init; --as and
+                        $OWL_AGENT count). `owl agent set <name> lead=` for
+                        none, and that stays.
 
 Inside tmux your pane is recorded by itself, and a second session in the same
 directory is told apart by its pane.

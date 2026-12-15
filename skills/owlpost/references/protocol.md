@@ -229,10 +229,13 @@ leaves the mail of a `starting` agent to its start:
 - unread message older than 60 s: re-wake with backoff 60/120/240 s,
   cap 600 s, with jitter; two unanswered wakes, or one failed, move to
   the fallback: the typed marker for an owl pane, else a report, once
-  for each message that is stuck, when it has waited 120 s and the agent
-  is not listening. The report is a note to the agent's lead, or an
-  alert when it has none: `<agent>: has N unread, the oldest for <age>;
-  no wake reaches it (last listened: <age> ago)`;
+  for each message that is stuck. The report is a note to the agent's
+  lead, or an alert when it has none (or its lead is gone): `<agent>:
+  has N unread, the oldest for <age>; no wake reaches it (last listened:
+  <age> ago)`, or `never`;
+- an agent that is no lane and has a lead (a subagent) has nothing to be
+  woken by: the same report goes to its lead once its oldest unread
+  message has waited 120 s while it was not listening;
 - `lead` is a record key of any agent. A lane gets it from `owl lane
   start`, a subagent from `owl init --no-bind` (the session it shares a
   pane or directory with, or `--lead <agent>`);

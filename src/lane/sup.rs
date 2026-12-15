@@ -4,14 +4,18 @@
 //! - health: a Codex agent's owl pane exists and Codex still runs in it; any
 //!   other agent's watch heartbeat is under 30 s old. Failing for
 //!   `OWL_SUSPECT` s is `suspect`, for `OWL_UNREACHABLE` s `unreachable`;
-//!   changes go to the agent's lead as a note from `owl`, or as an alert
-//!   when it has no lead.
+//!   a lane's changes go to its lead as a note from `owl`, a lead-less
+//!   agent's as an alert; those of any other agent that has a lead (a
+//!   subagent, busy between two waits) are only logged.
 //! - mail unread for `OWL_REWAKE` s: wake again, backing off to 600 s plus
 //!   jitter. After two unanswered wakes, one failed wake, or when
 //!   unreachable: the fallback.
 //! - fallback: a Codex agent in a owl-owned pane gets the marker typed;
 //!   otherwise one note per stuck message goes to its lead, or an alert.
 //!   Never keys into a human's pane.
+//! - a subagent (no lane, has a lead) has nothing to be woken by: its
+//!   lead gets one note per stuck message once that has waited
+//!   `OWL_UNREACHABLE` s while the agent was not listening.
 //! - about once a minute, a second Codex thread working in a Codex lane's
 //!   worktree is reported to its lead, once per thread; never stopped.
 //!
@@ -157,12 +161,16 @@ impl Sup<'_> {
             if sweep % 6 == 1 && get("kind") == "codex" && state == "ok" {
                 self.second_threads(&agent, get("thread"), get("codex_home"), get("cwd"));
             }
-            // Whether it lives is its lead's business only for a lane.
-            let hush = get("owner") != "owl" && !get("lead").is_empty();
-            let health = self.health(&agent, now, get("health"), get("lead"), hush);
-            // `lane start` proves a starting agent's transport itself, and
-            // the agent has no epoch yet to mark a typed wake with.
-            if state != "starting" {
+            // An agent that is no lane and has a lead: a subagent. Whether
+            // it lives is nobody's business, only whether it reads.
+            let lead = self.lead(&agent);
+            let hush = get("owner") != "owl" && !lead.is_empty();
+            let health = self.health(&agent, now, get("health"), &lead, hush);
+            if hush {
+                self.stuck(&agent, now);
+            } else if state != "starting" {
+                // `lane start` proves a starting agent's transport itself,
+                // and the agent has no epoch yet to mark a typed wake with.
                 self.mail(&agent, now, &health);
             }
         }
@@ -223,6 +231,7 @@ impl Sup<'_> {
         }
         health.to_string()
     }
+
     fn mail(&mut self, agent: &str, now: u64, health: &str) {
         let unread = self.store.unread(agent);
         let Some(oldest) = unread.first() else {
@@ -243,10 +252,7 @@ impl Sup<'_> {
         };
         if attempts >= 2 || health == "unreachable" {
             let waited = now.saturating_sub(util::mtime_secs(&oldest.path));
-            // Not yet somebody's to know: look again at the next tick.
-            if !self.fallback(agent, &oldest.id, unread.len(), waited) {
-                return;
-            }
+            self.fallback(agent, &oldest.id, unread.len(), waited);
         } else if wake::wake(self.store, agent, None, 0).is_ok() {
             self.log(&format!("re-woke {agent}"));
         } else {
@@ -269,10 +275,56 @@ impl Sup<'_> {
 
     /// Typing goes through the tmux transport, which owns the rules:
     /// owl-owned pane only, empty box only, one queued marker while busy.
+    /// The lead an agent's reports can go to: one that exists, still runs
+    /// and is not the agent itself. Empty otherwise.
+    fn lead(&self, agent: &str) -> String {
+        let lead = self.store.get(agent, "lead");
+        let gone = matches!(
+            self.store.get(&lead, "state").as_str(),
+            "stopped" | "failed"
+        );
+        if lead == agent || gone || !self.store.registered(&lead) {
+            return String::new();
+        }
+        lead
+    }
+
+    /// A subagent has no wake-up to try. Mail it leaves unread is its
+    /// lead's to know about once it has waited long while the agent was
+    /// not listening: between two waits it is busy, not gone.
+    fn stuck(&mut self, agent: &str, now: u64) {
+        let unread = self.store.unread(agent);
+        let Some(oldest) = unread.first() else {
+            return;
+        };
+        let waited = now.saturating_sub(util::mtime_secs(&oldest.path));
+        if waited >= self.unreachable && !self.store.listening(agent) {
+            self.report(agent, &oldest.id, unread.len(), waited);
+        }
+    }
+
+    /// Tell somebody about mail that is stuck, once for each oldest message.
+    fn report(&mut self, agent: &str, id: &str, unread: usize, waited: u64) {
+        if self.track(agent).reported == id {
+            return;
+        }
+        self.track(agent).reported = id.to_string();
+        let last = match self.store.last_beat(agent) {
+            0 => "never".to_string(),
+            beat => format!("{} ago", util::age(util::now().saturating_sub(beat))),
+        };
+        self.tell(
+            agent,
+            &format!(
+                "has {unread} unread, the oldest for {}; no wake reaches it (last listened: {last})",
+                util::age(waited)
+            ),
+        );
+    }
+
     /// The last resort for mail no wake-up delivered: type the marker into
-    /// a lane's own pane, else tell somebody, once for each message that
-    /// is stuck. False when it is too early to tell anybody.
-    fn fallback(&mut self, agent: &str, id: &str, unread: usize, waited: u64) -> bool {
+    /// a lane's own pane, else tell somebody.
+    fn fallback(&mut self, agent: &str, id: &str, unread: usize, waited: u64) {
         let typed = if self.store.get(agent, "kind") == "codex"
             && self.store.get(agent, "owner") == "owl"
         {
@@ -282,38 +334,12 @@ impl Sup<'_> {
         };
         match typed {
             Some(how) => self.log(&format!("typed wake for {agent} ({id}): {how}")),
-            None => {
-                // An agent that is listening will see its mail, and one
-                // between two waits is busy, not gone: only mail that has
-                // waited long is somebody else's to know about.
-                if self.store.listening(agent) || waited < self.unreachable {
-                    return false;
-                }
-                if self.track(agent).reported != id {
-                    self.track(agent).reported = id.to_string();
-                    let last = match self.store.last_beat(agent) {
-                        0 => "never".to_string(),
-                        beat => format!("{} ago", util::age(util::now().saturating_sub(beat))),
-                    };
-                    self.tell(
-                        agent,
-                        &format!(
-                            "has {unread} unread, the oldest for {}; no wake reaches it \
-                             (last listened: {last})",
-                            util::age(waited)
-                        ),
-                    );
-                }
-            }
+            None => self.report(agent, id, unread, waited),
         }
-        true
     }
-
-    /// Tell whoever manages `agent`; an agent without a lead can only be
-    /// alerted.
     fn tell(&mut self, agent: &str, what: &str) {
-        let lead = self.store.get(agent, "lead");
-        if lead.is_empty() || !self.store.registered(&lead) {
+        let lead = self.lead(agent);
+        if lead.is_empty() {
             return self.alert(agent, what);
         }
         let task = self.store.get(agent, "task");
