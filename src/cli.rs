@@ -250,11 +250,18 @@ pub fn default_name(worktree: &Path, task: &str) -> String {
 }
 
 /// Keep `.owl/` out of `git status` without touching a tracked file.
-pub fn git_exclude(dir: &Path) {
+/// Keep `path` (relative to `dir`, a folder with a trailing `/`) out of
+/// git through the repository's own `info/exclude`, unless it already is.
+pub fn git_exclude(dir: &Path, path: &str) {
     let d = dir.to_string_lossy();
+    let probe = if path.ends_with('/') {
+        format!("{path}config")
+    } else {
+        path.to_string()
+    };
     if util::out("git", &["-C", &d, "rev-parse", "--is-inside-work-tree"]).as_deref()
         != Some("true")
-        || util::ok("git", &["-C", &d, "check-ignore", "-q", ".owl/config"])
+        || util::ok("git", &["-C", &d, "check-ignore", "-q", &probe])
     {
         return;
     }
@@ -274,8 +281,8 @@ pub fn git_exclude(dir: &Path) {
     } else {
         "\n"
     };
-    if fs::write(&exclude, format!("{old}{gap}.owl/\n")).is_ok() {
-        eprintln!("owl: added .owl/ to {}", exclude.display());
+    if fs::write(&exclude, format!("{old}{gap}{path}\n")).is_ok() {
+        eprintln!("owl: added {path} to {}", exclude.display());
     }
 }
 

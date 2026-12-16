@@ -36,6 +36,11 @@ it; if it does not name you, say your name first on each command:
    A Claude worker writes `kind: claude` and `transports: monitor`.
 4. Write `WORKING setup` to `DIR/status` and **end the turn**. The lead
    proves your wake-up by sending a note; that wake starts the work.
+   A Codex worker usually has a Stop hook (`lane start` says `wake hook
+   proven`): ending a turn then runs `owl inbox -w` for you, and mail
+   that comes continues the same turn as a prompt starting `OWL: mail
+   for <you> came in as you were finishing`. That mail is already read;
+   act on it as on any other.
    A subagent cannot be woken once its turn ends, so it does not end the
    turn: it runs `owl inbox -w`, which waits for mail and prints it (run
    it again when it comes back empty). It waits the same way after
@@ -49,7 +54,8 @@ the age, the short id (what `owl reply` takes), then kind(task) and the
 first line. A reply adds a `re` line with what it answers, pointers come
 as `refs`, and the rest of a longer text follows after `>`.
 `owl inbox --full` shows the file with every header. A typed `\OWL{1:…}LWO/` line (Codex) or a
-Monitor event (Claude) only says your inbox has unread mail. On every
+Monitor event (Claude) only says your inbox has unread mail; the
+Stop hook's prompt (Codex) carries the mail itself. On every
 wake-up, at each phase change and before you finish, read the whole
 inbox with `owl inbox`. A wake-up never needs a reply.
 

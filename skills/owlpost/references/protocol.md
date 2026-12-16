@@ -164,6 +164,22 @@ The text of a message is cleaned when it is saved: line ends become `\n`,
 blank lines before the first line go, and every other control character
 is replaced, so that no text can redraw a terminal or pass for a header.
 
+A Codex lane worker listens through a Stop hook. Codex runs it each time
+the model tries to end its turn; it runs `owl inbox -w` and, when mail
+comes, exits 2 with it on stderr, which Codex hands to the model as the
+next prompt in the same turn. `lane start` writes the hook into the
+repository's `.codex/hooks.json`, in the main checkout and in the
+worktree (Codex finds it through the worktree and reads and trusts the
+main checkout's copy), kept out of git; the record's `hook` names the
+key Codex knows it by. Codex runs it only when the project is trusted
+and the hook's hash is recorded in the Codex home's `config.toml`, which
+`lane start` does through the Codex app server (`hooks/list`,
+`config/batchWrite`). The hook acts only for an agent whose record names
+a hook; any other Codex session of the repository goes on at once. The
+last `lane stop` that uses it takes it and its trust out again. With a
+hook, the start's proof note is sent once the worker is listening and
+goes through the hook (`wake hook proven, fallback tmux`).
+
 `owl lane wake` is the fallback of the lanes, by the `wake` key of the
 record. A wake-up says only "you have unread mail". One coalesced wake
 per recipient: while a wake is pending and younger than the backoff, a new
@@ -173,6 +189,7 @@ human; the file wins if they differ. Every attempt is a line in
 
 | recipient that is not listening | fallback (`wake`) | when it cannot get through |
 |---|---|---|
+| Codex worker that listens through its Stop hook | none: it is listening; the hook prints the mail and Codex continues the turn with it | the fallback of its pane, once the hook has returned |
 | Codex worker in an owl-owned pane | `tmux`: the marker below, typed into its pane only when its input box is empty (Tab while busy) | note to its lead |
 | Codex in a pane a human types in, or with no pane | `codex-queue`: `CODEX_HOME=<home> codex queue --thread <uuid> --message <wake>` | alert on its own terminal; never typed |
 | Claude worker (`monitor`), or an agent with no `notify` line | none; the mail waits until it listens again | note to its lead, or an alert if it has none; never typed |

@@ -15,6 +15,11 @@ The workers
   OWL_WAKE           how a Codex lane is woken when it is not listening: tmux
                      (typed into its own pane, the default) or codex-queue
   OWL_WAKE_GAP       an unanswered wake-up is not repeated within this time (120)
+  OWL_HOOK_WAIT      how long a Codex worker's Stop hook waits for mail before
+                     it lets the turn end (3300; Codex stops it at 3600)
+  OWL_HOOK_PROOF     how long a start waits for the hook to listen before it
+                     proves the fallback instead (120)
+  OWL_CODEX_BIN      the codex program owl asks about hooks and config (codex)
 
 The watchdog (`owl lane super`)
   OWL_SUPER_TICK     how often it checks every agent (10)
@@ -66,14 +71,20 @@ session named after it inside <worktree>, waits for the worker's reply and
 proves that it can be woken. It prints `started <name> ... proven`, or says
 what failed. A start that failed leaves no mail behind; starting again is safe.
 
+A Codex worker gets a Stop hook first: when it ends a turn the hook waits for
+its mail and hands it over, so nothing is typed into its pane (`wake hook
+proven`). The hook goes into the repository's .codex/hooks.json, out of git,
+and is trusted in the Codex home's config.toml; `lane stop` takes both back.
+Codex loads it only in a trusted project: --trust records that trust too.
+
   <name>              the worker's name. Left out, it is <repo>-<worktree>-<task>
                       (`owl help names`).
   <task>              a short name for the work, [a-z0-9-]
   <brief>             the file that describes the task, readable from the worktree
   --kind codex|claude which CLI to run (default codex)
-  --trust             accept the CLI's \"trust this folder?\" dialog in the lane's
-                      own pane (the first start in a Codex home that has not seen
-                      the repository)
+  --trust             trust the repository in the Codex home, or accept the CLI's
+                      \"trust this folder?\" dialog in the lane's own pane (the
+                      first start in a Codex home that has not seen the repository)
   --lead <agent>      the worker's lead (default: you)
   --codex-home <dir>  the Codex home to run with, to use another account
   --no-tmux           do not launch anything: print the command for you to run in

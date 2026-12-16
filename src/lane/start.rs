@@ -7,8 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::codex;
 use super::error::{Error, Result};
+use super::{codex, hook};
 use super::{tmux, wake};
 use crate::cli::{git_exclude, repo_root};
 use crate::store::{self, Kind, Outgoing, Store};
@@ -267,7 +267,7 @@ fn bring_up(
         config.push(("root", root));
     }
     store::write_config(wt, &config)?;
-    git_exclude(wt);
+    git_exclude(wt, ".owl/");
     let prompt = format!(
         "OWL: You are agent {name} in an owlpost lane. Run: owl lane help worker  and follow it. \
          AGENT={name} LEAD={} TASK={} BRIEF={} DIR=.owl HELLO={hello}. Start with: owl inbox\n",
@@ -289,6 +289,23 @@ fn bring_up(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+
+    // A Codex worker listens through its Stop hook, which must be in place
+    // and trusted before Codex reads its hooks at start. Without it the
+    // worker is woken as before.
+    if codex {
+        match hook::install(home, wt, &exe, s.trust) {
+            Ok(key) => {
+                store.put(name, &[("hook", &key)])?;
+            }
+            Err(e) => {
+                store.put(name, &[("hook", "")])?;
+                eprintln!(
+                    "warning: {name} gets no Stop hook ({e}); it is woken by its fallback only"
+                );
+            }
+        }
+    }
 
     let t0 = util::now();
     let launch = format!("{} \"$(cat .owl/first-prompt)\"", plan.cmd);
@@ -421,6 +438,21 @@ fn bring_up(
     }
     store.put(name, &[("epoch", epoch), ("state", "ok")])?;
 
+    // A worker with a Stop hook listens once its turn has ended. The note
+    // is sent only then, so that it starts the work through the hook; one
+    // sent earlier is read within the handshake's turn, and nothing would
+    // start the next one.
+    let hooked = !store.get(name, "hook").is_empty();
+    let mut listening = false;
+    if hooked {
+        for _ in 0..util::env_u64("OWL_HOOK_PROOF", 120) {
+            if store.listening(name) {
+                listening = true;
+                break;
+            }
+            util::sleep(1);
+        }
+    }
     // Prove the transport: a note woken only through it must get a receipt.
     let note = store.send(&Outgoing {
         from: s.lead,
@@ -432,18 +464,25 @@ fn bring_up(
         body: "Transport check: read your inbox; no reply needed.",
     })?;
     // The proof is of the fallback itself, so it is used even while the
-    // worker happens to be listening. `monitor` has none to use.
-    let via = Some(transport).filter(|t| *t != "monitor");
+    // worker happens to be listening, unless it listens through its hook:
+    // then the hook is what is proven. `monitor` has none to use.
+    let via = Some(transport).filter(|t| *t != "monitor" && !listening);
+    let proven = if listening { "hook" } else { transport };
+    let fallback = if listening {
+        format!(", fallback {transport}")
+    } else {
+        String::new()
+    };
     for _ in 0..18 {
         let _ = wake::wake(store, name, via, 60);
         for _ in 0..10 {
             if !store.is_unread(name, &note) {
                 store.put(
                     name,
-                    &[("proven", &format!("{transport} {}", util::iso(util::now())))],
+                    &[("proven", &format!("{proven} {}", util::iso(util::now())))],
                 )?;
                 return Ok(format!(
-                    "started {name} ({}, task {}, epoch {epoch}, wake {transport} proven)",
+                    "started {name} ({}, task {}, epoch {epoch}, wake {proven} proven{fallback})",
                     s.kind, s.task
                 ));
             }
@@ -512,6 +551,7 @@ pub fn stop(store: &Store, name: &str) -> Vec<String> {
     let record = store.record(name);
     let get = |key: &str| store::kv(&record, key);
     let (kind, thread, home, server) = (get("kind"), get("thread"), get("codex_home"), get("tmux"));
+    let (key, cwd) = (get("hook"), get("cwd"));
     if store.registered(name) {
         let _ = store.put(name, &[("state", "stopped")]);
     }
@@ -539,6 +579,24 @@ pub fn stop(store: &Store, name: &str) -> Vec<String> {
             Ok(lines) => did.extend(lines.into_iter().map(|l| format!("  {l}"))),
             Err(Error::NoServer) => {} // --no-daemon: nothing kept the thread
             Err(e) => eprintln!("warning: could not end thread {thread} in {home}: {e}"),
+        }
+    }
+    // The worker no longer listens through its hook. The hook and the
+    // trust given to it go when no other live lane uses them.
+    let shared = store.agents().into_iter().any(|other| {
+        other != name
+            && store.get(&other, "hook") == key
+            && !matches!(store.get(&other, "state").as_str(), "stopped" | "failed")
+    });
+    if !key.is_empty() && shared {
+        let _ = store.put(name, &[("hook", "")]);
+    } else if !key.is_empty() && !home.is_empty() {
+        match hook::remove(Path::new(home), Path::new(cwd), key) {
+            Ok(()) => {
+                let _ = store.put(name, &[("hook", "")]);
+                did.push(format!("  removed its Stop hook and its trust in {home}"));
+            }
+            Err(e) => eprintln!("warning: could not remove the Stop hook of {name}: {e}"),
         }
     }
     did.push(format!("stopped {name}"));

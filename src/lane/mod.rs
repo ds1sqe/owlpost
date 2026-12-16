@@ -6,6 +6,7 @@
 mod codex;
 mod error;
 mod help;
+mod hook;
 mod start;
 mod sup;
 mod tmux;
@@ -268,6 +269,14 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
             );
         }
         "codex" => return codex_cmd(&parse(&[], &[])?),
+        // What a Codex worker's Stop hook runs (`lane start` writes it).
+        "hook" => {
+            let a = parse(&[], &[])?;
+            a.at_most(0)?;
+            let ctx = Ctx::new(&a);
+            let root = ctx.store.root.clone();
+            return hook::run(&ctx, root.as_deref());
+        }
         "thread" => {
             let a = parse(&[], &[])?;
             a.at_most(2)?;

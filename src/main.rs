@@ -391,7 +391,7 @@ fn init(ctx: &Ctx, a: &Args) -> Result<u8> {
             config.push(("root", root));
         }
         store::write_config(&cwd, &config)?;
-        git_exclude(&cwd);
+        git_exclude(&cwd, ".owl/");
     }
     let from = match (bind, here) {
         (true, _) => ".owl/config",

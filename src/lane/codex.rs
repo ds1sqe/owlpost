@@ -7,9 +7,10 @@
 //! thread by itself.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -263,6 +264,88 @@ pub fn others(home: &Path, cwd: &Path, keep: &str) -> Result<Vec<Other>> {
 
 /// End a thread: clear its queue, interrupt a running turn, archive it.
 /// Returns what it did, one line each.
+/// A Codex app server of our own, over stdio: for what needs no thread
+/// (hooks, config), so it works whether or not a shared server runs. It
+/// ends when this value is dropped.
+pub struct Local {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    calls: u64,
+}
+
+impl Local {
+    pub fn start(home: &Path) -> Result<Local> {
+        let codex = std::env::var("OWL_CODEX_BIN").unwrap_or_else(|_| "codex".into());
+        let mut child = Command::new(&codex)
+            .args(["app-server", "--listen", "stdio://"])
+            .env("CODEX_HOME", home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| Error::Failed(format!("could not run {codex} app-server: {e}")))?;
+        let (input, output) = (child.stdin.take(), child.stdout.take());
+        let (Some(input), Some(output)) = (input, output) else {
+            return Err(Error::Failed("no pipe to the Codex app server".into()));
+        };
+        let mut local = Local {
+            child,
+            input,
+            output: BufReader::new(output),
+            calls: 0,
+        };
+        local.call(
+            "initialize",
+            json!({"clientInfo": {"name": "owl", "version": env!("CARGO_PKG_VERSION")}}),
+        )?;
+        writeln!(local.input, "{}", json!({"method": "initialized"}))?;
+        Ok(local)
+    }
+
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.calls += 1;
+        let request = json!({"id": self.calls, "method": method, "params": params});
+        writeln!(self.input, "{request}")?;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if self.output.read_line(&mut line)? == 0 {
+                return Err(Error::Failed("the Codex app server ended".into()));
+            }
+            let Ok(mut reply) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if reply["id"].as_u64() != Some(self.calls) {
+                continue; // a notification
+            }
+            if let Some(error) = reply.get("error") {
+                return Err(Error::Rpc(
+                    error["message"].as_str().unwrap_or("rpc error").to_string(),
+                ));
+            }
+            return Ok(reply["result"].take());
+        }
+    }
+
+    /// Set one key of the home's `config.toml` the way Codex itself does;
+    /// `null` takes it out.
+    pub fn write(&mut self, key: &str, value: Value) -> Result<()> {
+        self.call(
+            "config/batchWrite",
+            json!({"edits": [{"keyPath": key, "value": value, "mergeStrategy": "upsert"}]}),
+        )
+        .map(drop)
+    }
+}
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 pub fn stop(home: &Path, thread: &str) -> Result<Vec<String>> {
     let mut server = Server::connect(home)?;
     let info = server.info(thread)?;

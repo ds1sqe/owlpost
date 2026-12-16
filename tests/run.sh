@@ -526,6 +526,49 @@ while read -r _; do owl inbox --full >> "\$ctl/read" 2>&1; echo "› Ask Codex t
 EOF
 (cd "$L" && owl init boss2 >/dev/null 2>&1)
 # The lead's shell carries nothing over either: root and lead come from init.
+# A stand-in for `codex app-server` over stdio: hooks/list and
+# config/batchWrite, as Codex 0.177.4 answers them. It loads a linked
+# worktree's project hooks only when the file is in the worktree and in
+# the main checkout, and only for a trusted project.
+cat > "$T/fake-app" <<'PY'
+import hashlib, json, os, subprocess, sys
+home = os.environ["CODEX_HOME"]; os.makedirs(home, exist_ok=True)
+def lines(name):
+    try: return open(os.path.join(home, name)).read().split("\n")
+    except OSError: return []
+def put(name, keep):
+    with open(os.path.join(home, name), "w") as f: f.write("\n".join(keep))
+for raw in sys.stdin:
+    m = json.loads(raw)
+    if "id" not in m: continue
+    method, params, result = m["method"], m.get("params") or {}, {}
+    if method == "hooks/list":
+        wt = params["cwds"][0]
+        main = os.path.dirname(subprocess.run(["git", "-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True).stdout.strip())
+        hooks = []
+        path = os.path.join(main, ".codex/hooks.json")
+        if main in lines("projects") and os.path.exists(path) and os.path.exists(os.path.join(wt, ".codex/hooks.json")):
+            for i, group in enumerate(json.load(open(path))["hooks"].get("Stop", [])):
+                for j, h in enumerate(group["hooks"]):
+                    key = f"{path}:stop:{i}:{j}"
+                    digest = "sha256:" + hashlib.sha256(h["command"].encode()).hexdigest()
+                    trust = "trusted" if f"{key}={digest}" in lines("trusted") else "untrusted"
+                    hooks.append({"key": key, "eventName": "stop", "command": h["command"], "currentHash": digest, "trustStatus": trust})
+        result = {"data": [{"cwd": wt, "hooks": hooks, "errors": [], "warnings": []}]}
+    elif method == "config/batchWrite":
+        for e in params["edits"]:
+            with open(os.path.join(home, "writes"), "a") as f: f.write(f"{e['keyPath']} = {json.dumps(e['value'])}\n")
+            parts = e["keyPath"].split('"')
+            if e["keyPath"].startswith("projects."): put("projects", lines("projects") + [parts[1]])
+            elif e["keyPath"].endswith(".trusted_hash"): put("trusted", lines("trusted") + [f"{parts[1]}={e['value']}"])
+            elif e["value"] is None: put("trusted", [l for l in lines("trusted") if not l.startswith(parts[1] + "=")])
+        result = {"status": "ok"}
+    print(json.dumps({"id": m["id"], "result": result}), flush=True)
+PY
+printf '#!/bin/sh\nexec python3 %q\n' "$T/fake-app" > "$T/fake-codex"; chmod +x "$T/fake-codex"
+export OWL_CODEX_BIN=$T/fake-codex OWL_HOOK_PROOF=2
+# The repository has a hook of its own, which owl must keep.
+mkdir -p "$W/.codex"; echo '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}],"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}' > "$W/.codex/hooks.json"
 lane() { fresh "$L" env OWL_CODEX="bash $T/fake-cli" owl lane start "$@" --codex-home "$T/lanehome"; }
 touch "$T/ctl/untrusted"
 out=$(lane w20 "$W" t20 brief.md 2>&1); rc=$?
@@ -542,6 +585,11 @@ check "the worktree stays clean: .owl/ is excluded, not tracked" '[ -z "$(git -C
 check "the record names the session's own tmux server, and the proof" '[ -n "$(A get w20 tmux)" ] && [ "$(A get w20 state)" = ok ] && [ "$(A get w20 owner)" = owl ] && [ -n "$(A get w20 proven)" ]'
 check "lane ls lists the lane for its lead, and the watchdog" 'fresh "$L" owl lane ls | grep -q "lane    w20: ok" && fresh "$L" owl lane ls | grep -q "^super   running"'
 check "the worker's record names the hook that wakes it" '[ "$(A get w20 notify)" = lane ]'
+# #2: a Codex worker listens through its Stop hook.
+key=$(A get w20 hook)
+check "lane start writes the Stop hook into the repository and has Codex trust it" '[ "$key" = "$W/.codex/hooks.json:stop:1:0" ] && grep -q "lane hook" "$W/.codex/hooks.json" && grep -qx "$key=sha256:.*" "$T/lanehome/trusted" && grep -qx "$W" "$T/lanehome/projects"'
+check "and keeps the hooks the repository had" '[ "$(grep -c "\"true\"" "$W/.codex/hooks.json")" -eq 2 ]'
+check "a worker whose hook does not listen is proven by its fallback" 'grep -q "wake tmux proven)" <<<"$out"'
 id=$(fresh "$L" owl send w20 -m "one more" 2>/dev/null)
 for _ in $(seq 20); do unread "$id" || break; sleep 0.5; done
 check "send wakes a lane worker by itself" '! unread "$id"'
@@ -551,6 +599,21 @@ out=$(lane w22 "$L" t22 brief.md 2>&1); rc=$?
 check "a lane cannot take the lead's own directory" '[ $rc -eq 1 ] && grep -q "directory of agent boss2" <<<"$out"'
 out=$(owl lane stop w20)
 check "stop closes the lane" 'grep -q "stopped w20" <<<"$out" && ! tmux has-session -t "=w20" 2>/dev/null && [ "$(A get w20 state)" = stopped ]'
+check "and takes the hook and its trust back, keeping the repository's own" 'grep -q "removed its Stop hook" <<<"$out" && ! grep -q "lane hook" "$W/.codex/hooks.json" && [ "$(grep -c "\"true\"" "$W/.codex/hooks.json")" -eq 2 ] && ! grep -q "^$key=" "$T/lanehome/trusted" && grep -qF "hooks.state.\"$key\" = null" "$T/lanehome/writes"'
+
+# What the hook does when Codex runs it: wait for mail, hand it over.
+A add hk owner=owl state=ok hook=k1; A add plain owner=owl state=ok
+hookrun() { OWL_HOOK_WAIT=$1 owl --as "$2" lane hook </dev/null; }
+send boss2 hk note <<<"the answer is 42" >/dev/null
+err=$(hookrun 2 hk 2>&1 >/dev/null); rc=$?
+check "with mail, the hook exits 2 and gives it to the model, read" '[ $rc -eq 2 ] && grep -q "^OWL: mail for hk came in as you were finishing" <<<"$err" && grep -q "note: the answer is 42$" <<<"$err" && [ -z "$(ls "$OWL_ROOT/mail/hk/new")" ]'
+(hookrun 4 hk >/dev/null 2>&1 &); sleep 1.5
+check "while it waits the worker is listening" 'owl --as hk status | grep -q "^listen  yes"'
+sleep 3.5
+send boss2 plain note <<<"not for a hook" >/dev/null
+check "for anyone but a hooked lane worker it ends at once and leaves the mail" 'hookrun 30 plain 2>/dev/null; [ $? -eq 0 ] && [ -n "$(ls "$OWL_ROOT/mail/plain/new")" ] && (cd "$T" && env -u OWL_AGENT -u OWL_ROOT owl lane hook </dev/null)'
+A set hk state=stopped
+check "and for a stopped one" 'hookrun 30 hk </dev/null; [ $? -eq 0 ]'
 
 # A lane without tmux: owl prepares it and waits; the worker is started
 # by hand (here: played by this script) in its worktree.
