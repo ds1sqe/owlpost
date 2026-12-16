@@ -273,9 +273,8 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
         "hook" => {
             let a = parse(&[], &[])?;
             a.at_most(0)?;
-            let ctx = Ctx::new(&a);
-            let root = ctx.store.root.clone();
-            return hook::run(&ctx, root.as_deref());
+            let store = Ctx::new(&a).store;
+            return hook::run(&store, store.root.as_deref());
         }
         "thread" => {
             let a = parse(&[], &[])?;

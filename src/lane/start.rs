@@ -376,7 +376,7 @@ fn bring_up(
         };
         eprintln!(
             "owl: no tmux for lane {name}: start its worker in any terminal, then this command goes on.\n  \
-             cd {} && {home_env}{launch}\nWaiting up to 300 s for its hello-ack.",
+             cd {} && OWL_AGENT={name} {home_env}{launch}\nWaiting up to 300 s for its hello-ack.",
             wt.display()
         );
     }
@@ -581,20 +581,41 @@ pub fn stop(store: &Store, name: &str) -> Vec<String> {
             Err(e) => eprintln!("warning: could not end thread {thread} in {home}: {e}"),
         }
     }
-    // The worker no longer listens through its hook. The hook and the
-    // trust given to it go when no other live lane uses them.
-    let shared = store.agents().into_iter().any(|other| {
-        other != name
-            && store.get(&other, "hook") == key
-            && !matches!(store.get(&other, "state").as_str(), "stopped" | "failed")
-    });
-    if !key.is_empty() && shared {
-        let _ = store.put(name, &[("hook", "")]);
-    } else if !key.is_empty() && !home.is_empty() {
-        match hook::remove(Path::new(home), Path::new(cwd), key) {
+    // The worker no longer listens through its hook. Its worktree's copy
+    // goes; the repository's entry while no other live lane of it uses the
+    // hook, and the trust while none does with the same Codex home. A key
+    // names the main checkout's file, so lanes of one repository share its
+    // start, whatever place in the file their keys name.
+    let file_of = |k: &str| k.rsplit_once(":stop:").map(|(f, _)| f.to_string());
+    let users: Vec<String> = store
+        .agents()
+        .into_iter()
+        .filter(|other| {
+            other != name
+                && !store.get(other, "hook").is_empty()
+                && file_of(&store.get(other, "hook")) == file_of(key)
+                && !matches!(store.get(other, "state").as_str(), "stopped" | "failed")
+        })
+        .collect();
+    let trust_used = users.iter().any(|u| store.get(u, "codex_home") == home);
+    if !key.is_empty() && !home.is_empty() {
+        match hook::remove(
+            Path::new(home),
+            Path::new(cwd),
+            key,
+            !users.is_empty(),
+            trust_used,
+        ) {
             Ok(()) => {
                 let _ = store.put(name, &[("hook", "")]);
-                did.push(format!("  removed its Stop hook and its trust in {home}"));
+                did.push(if users.is_empty() {
+                    format!("  removed its Stop hook and its trust in {home}")
+                } else {
+                    format!(
+                        "  removed its Stop hook; {} still use the repository's",
+                        users.join(", ")
+                    )
+                });
             }
             Err(e) => eprintln!("warning: could not remove the Stop hook of {name}: {e}"),
         }

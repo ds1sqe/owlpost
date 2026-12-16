@@ -103,8 +103,10 @@ Examples:
         usage: "owl lane stop <name>",
         detail: "\
 Quits the worker, closes its tmux session and ends its Codex thread, which
-would otherwise keep running in the shared Codex server. The lane leaves
-`owl ls`; its mail stays for `owl log`.",
+would otherwise keep running in the shared Codex server. A Codex worker's Stop
+hook goes too: from its worktree, and from the repository's .codex/hooks.json
+with its trust in the Codex home unless another live lane still uses them. The
+lane leaves `owl ls`; its mail stays for `owl log`.",
     },
     Command {
         name: "ls",

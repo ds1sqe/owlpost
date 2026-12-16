@@ -10,7 +10,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -262,15 +263,15 @@ pub fn others(home: &Path, cwd: &Path, keep: &str) -> Result<Vec<Other>> {
     Ok(found)
 }
 
-/// End a thread: clear its queue, interrupt a running turn, archive it.
-/// Returns what it did, one line each.
 /// A Codex app server of our own, over stdio: for what needs no thread
 /// (hooks, config), so it works whether or not a shared server runs. It
 /// ends when this value is dropped.
 pub struct Local {
     child: Child,
     input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    /// Lines from the server, read on a thread of their own so that a
+    /// server that stops answering cannot hold owl.
+    lines: mpsc::Receiver<String>,
     calls: u64,
 }
 
@@ -289,10 +290,19 @@ impl Local {
         let (Some(input), Some(output)) = (input, output) else {
             return Err(Error::Failed("no pipe to the Codex app server".into()));
         };
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         let mut local = Local {
             child,
             input,
-            output: BufReader::new(output),
+            lines,
             calls: 0,
         };
         local.call(
@@ -307,17 +317,23 @@ impl Local {
         self.calls += 1;
         let request = json!({"id": self.calls, "method": method, "params": params});
         writeln!(self.input, "{request}")?;
-        let mut line = String::new();
         loop {
-            line.clear();
-            if self.output.read_line(&mut line)? == 0 {
-                return Err(Error::Failed("the Codex app server ended".into()));
-            }
+            let line = match self.lines.recv_timeout(Duration::from_secs(20)) {
+                Ok(line) => line,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(Error::Failed(format!(
+                        "the Codex app server did not answer {method} within 20 s"
+                    )));
+                }
+                Err(_) => return Err(Error::Failed("the Codex app server ended".into())),
+            };
             let Ok(mut reply) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            if reply["id"].as_u64() != Some(self.calls) {
-                continue; // a notification
+            // Only a reply has an id and no method; a request from the
+            // server may carry an id too.
+            if reply.get("method").is_some() || reply["id"].as_u64() != Some(self.calls) {
+                continue;
             }
             if let Some(error) = reply.get("error") {
                 return Err(Error::Rpc(
@@ -346,6 +362,8 @@ impl Drop for Local {
     }
 }
 
+/// End a thread: clear its queue, interrupt a running turn, archive it.
+/// Returns what it did, one line each.
 pub fn stop(home: &Path, thread: &str) -> Result<Vec<String>> {
     let mut server = Server::connect(home)?;
     let info = server.info(thread)?;

@@ -249,7 +249,6 @@ pub fn default_name(worktree: &Path, task: &str) -> String {
     name.trim_end_matches('-').to_string()
 }
 
-/// Keep `.owl/` out of `git status` without touching a tracked file.
 /// Keep `path` (relative to `dir`, a folder with a trailing `/`) out of
 /// git through the repository's own `info/exclude`, unless it already is.
 pub fn git_exclude(dir: &Path, path: &str) {

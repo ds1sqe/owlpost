@@ -603,17 +603,47 @@ check "and takes the hook and its trust back, keeping the repository's own" 'gre
 
 # What the hook does when Codex runs it: wait for mail, hand it over.
 A add hk owner=owl state=ok hook=k1; A add plain owner=owl state=ok
-hookrun() { OWL_HOOK_WAIT=$1 owl --as "$2" lane hook </dev/null; }
+# The hook knows its worker by the Codex session it is run for, the
+# worker's recorded thread (OWL_AGENT only when Codex names no session);
+# never by the directory it runs in.
+hookrun() { OWL_AGENT=$2 OWL_HOOK_WAIT=$1 owl lane hook; }
 send boss2 hk note <<<"the answer is 42" >/dev/null
-err=$(hookrun 2 hk 2>&1 >/dev/null); rc=$?
+err=$(hookrun 2 hk 2>&1 >/dev/null </dev/null); rc=$?
 check "with mail, the hook exits 2 and gives it to the model, read" '[ $rc -eq 2 ] && grep -q "^OWL: mail for hk came in as you were finishing" <<<"$err" && grep -q "note: the answer is 42$" <<<"$err" && [ -z "$(ls "$OWL_ROOT/mail/hk/new")" ]'
-(hookrun 4 hk >/dev/null 2>&1 &); sleep 1.5
+hookrun 4 hk >/dev/null 2>&1 </dev/null & hp=$!; sleep 1.5
 check "while it waits the worker is listening" 'owl --as hk status | grep -q "^listen  yes"'
-sleep 3.5
+kill -9 "$hp" 2>/dev/null; wait "$hp" 2>/dev/null; sleep 11
+check "a hook that is killed stops listening with it" 'owl --as hk status | grep -q "^listen  no"'
+send boss2 hk note <<<"for the worker only" >/dev/null
+mkdir -p "$T/hkdir/.owl"; printf 'agent: hk\nroot: %s\n' "$OWL_ROOT" > "$T/hkdir/.owl/config"
+check "a human's session in the worker's worktree goes on at once and leaves the mail" '(cd "$T/hkdir" && env -u OWL_AGENT timeout 5 owl lane hook </dev/null) && [ -n "$(ls "$OWL_ROOT/mail/hk/new")" ]'
+A set hk thread=01a17749-a15e-7451-8311-800d5568469b
+check "so does another Codex session, whatever its environment says" 'echo "{\"session_id\":\"another-thread\"}" | OWL_AGENT=hk OWL_HOOK_WAIT=30 timeout 5 owl lane hook && [ -n "$(ls "$OWL_ROOT/mail/hk/new")" ]'
+err=$(echo '{"session_id":"01a17749-a15e-7451-8311-800d5568469b"}' | env -u OWL_AGENT OWL_HOOK_WAIT=5 owl lane hook 2>&1); rc=$?
+check "and the worker's own thread gets it, with no OWL_AGENT (Codex passes none)" '[ $rc -eq 2 ] && grep -q "for the worker only" <<<"$err"'
 send boss2 plain note <<<"not for a hook" >/dev/null
-check "for anyone but a hooked lane worker it ends at once and leaves the mail" 'hookrun 30 plain 2>/dev/null; [ $? -eq 0 ] && [ -n "$(ls "$OWL_ROOT/mail/plain/new")" ] && (cd "$T" && env -u OWL_AGENT -u OWL_ROOT owl lane hook </dev/null)'
+check "an agent with no hook goes on at once" 'hookrun 30 plain </dev/null 2>/dev/null && [ -n "$(ls "$OWL_ROOT/mail/plain/new")" ]'
 A set hk state=stopped
-check "and for a stopped one" 'hookrun 30 hk </dev/null; [ $? -eq 0 ]'
+check "and so does a stopped one" 'hookrun 30 hk </dev/null'
+
+# Two lanes on linked worktrees of one repository share one hook, kept in
+# the main checkout and found through each worktree.
+HR=$T/hrepo; git init -q -b main "$HR" && git -C "$HR" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+git -C "$HR" worktree add -q -b a "$T/hwa"; git -C "$HR" worktree add -q -b b "$T/hwb"; sessions="$sessions hla hlb"
+lane hla "$T/hwa" ta brief.md --trust >/dev/null 2>&1; lane hlb "$T/hwb" tb brief.md --trust >/dev/null 2>&1
+ka=$(A get hla hook); kb=$(A get hlb hook)
+check "both lanes use the repository's one hook, in the main checkout and each worktree" '[ "$ka" = "$HR/.codex/hooks.json:stop:0:0" ] && [ "$kb" = "$ka" ] && [ "$(grep -c "lane hook" "$HR/.codex/hooks.json")" -eq 1 ] && grep -q "lane hook" "$T/hwa/.codex/hooks.json" && grep -q "lane hook" "$T/hwb/.codex/hooks.json" && [ -z "$(git -C "$T/hwa" status --porcelain)" ]'
+out=$(owl lane stop hla)
+check "stopping one keeps the hook and its trust for the other" 'grep -q "hlb still use" <<<"$out" && [ ! -e "$T/hwa/.codex" ] && grep -q "lane hook" "$HR/.codex/hooks.json" && grep -q "^$ka=" "$T/lanehome/trusted"'
+git -C "$HR" worktree remove --force "$T/hwb"
+out=$(owl lane stop hlb)
+check "the last one takes them away, also when its worktree is gone" 'grep -q "removed its Stop hook and its trust" <<<"$out" && [ ! -e "$HR/.codex" ] && ! grep -q "^$ka=" "$T/lanehome/trusted"'
+# A hooks file owl cannot read as plain JSON is the user's: left alone.
+git -C "$HR" worktree add -q -b c "$T/hwc"; sessions="$sessions hlc"; mkdir -p "$HR/.codex"
+printf '{\n  // a comment\n  "hooks": {}\n}\n' > "$HR/.codex/hooks.json"; cp "$HR/.codex/hooks.json" "$T/hooks.mine"
+out=$(lane hlc "$T/hwc" tc brief.md --trust 2>&1)
+check "a hooks file owl cannot edit is left alone, and the lane starts without a hook" 'grep -q "not a hooks file owl can edit" <<<"$out" && grep -q "started hlc" <<<"$out" && cmp -s "$HR/.codex/hooks.json" "$T/hooks.mine" && [ -z "$(A get hlc hook)" ]'
+owl lane stop hlc >/dev/null
 
 # A lane without tmux: owl prepares it and waits; the worker is started
 # by hand (here: played by this script) in its worktree.
@@ -626,7 +656,7 @@ fresh "$W2" owl send boss2 hello-ack --re "$hello" -m "epoch: 0badc0df" >/dev/nu
 fresh "$W2" owl wait --timeout 30 >/dev/null && fresh "$W2" owl inbox >> "$T/ctl/read2" 2>&1
 for _ in $(seq 40); do grep -q "^started wt2-t21" "$T/notmux.out" && break; sleep 0.5; done
 check "--no-tmux, and no name: the lane is named after its worktree and task, and comes up with a worker started by hand" 'grep -q "started wt2-t21 (claude, task t21, epoch 0badc0df, wake monitor proven)" "$T/notmux.out" && grep -q "Transport check" "$T/ctl/read2"'
-check "and it said what to run" 'grep -q "cd $W2 && claude" "$T/notmux.out"'
+check "and it said what to run, naming the worker" 'grep -q "cd $W2 && OWL_AGENT=wt2-t21 claude" "$T/notmux.out"'
 check "and owl owns no pane there" '[ "$(A get wt2-t21 owner)" = human ] && [ -z "$(A get wt2-t21 pane)" ]'
 check "stopping it leaves the terminal to its owner" 'owl lane stop wt2-t21 | grep -q "does not own"'
 owl lane super stop >/dev/null

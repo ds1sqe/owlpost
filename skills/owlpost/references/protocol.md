@@ -174,9 +174,14 @@ main checkout's copy), kept out of git; the record's `hook` names the
 key Codex knows it by. Codex runs it only when the project is trusted
 and the hook's hash is recorded in the Codex home's `config.toml`, which
 `lane start` does through the Codex app server (`hooks/list`,
-`config/batchWrite`). The hook acts only for an agent whose record names
-a hook; any other Codex session of the repository goes on at once. The
-last `lane stop` that uses it takes it and its trust out again. With a
+`config/batchWrite`). The hook acts only for the worker whose recorded
+Codex thread is the session Codex runs it for (Codex passes the session,
+not its environment); any other Codex session of the repository, a
+human's in the same worktree included, goes on at once. A hooks file owl
+cannot read as plain JSON, or one git tracks, is left alone, and the lane
+starts without a hook. The worktree's copy goes with its lane; the
+repository's entry, and its trust in a Codex home, go with the last live
+lane that uses them. With a
 hook, the start's proof note is sent once the worker is listening and
 goes through the hook (`wake hook proven, fallback tmux`).
 
