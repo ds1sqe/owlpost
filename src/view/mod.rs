@@ -1,0 +1,318 @@
+//! The viewer: the mail as chat rooms, for a human to read. A room is a
+//! repository and a topic; `owl view` shows them in a terminal and keeps
+//! them up to date. It only reads: no message is marked read by it.
+//!
+//! Everything that draws lives here, behind the `view` feature; the mail
+//! works without it.
+
+mod rooms;
+mod ui;
+
+use std::collections::HashMap;
+use std::io::{self, IsTerminal};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+    MouseButton, MouseEventKind,
+};
+use ratatui::crossterm::execute;
+
+use crate::cli::{Args, Ctx, repo_of};
+use crate::error::{Error, Result};
+use crate::help::{Command, page};
+use crate::store::{self, Store};
+use crate::{out, util};
+use rooms::{Agent, Mail, Room};
+use ui::{Drawn, Person, Scene};
+
+/// What the mail's front page says about the viewer.
+pub const ABOUT: &str = "\
+For you
+  view               the mail as chat rooms, one per repository and topic
+
+";
+
+const VIEW: Command = Command {
+    name: "view",
+    usage: "owl view",
+    detail: "\
+Shows the mail as chat rooms, for you to read along: a room for each
+repository and topic, the newest first. A topic is the task a message is
+about; mail about none is the repository's `general` room. A post says when
+it was sent, who wrote to whom, what kind it is and whether it was read
+(✓ read, ● not yet), then what it answers and its text.
+
+On the left are the rooms and the people of the open one: ● is an agent that
+listens now, ○ one that does not, with its unread mail and when it last
+listened. Below the open room runs the newest mail of every room.
+
+It only reads. Nothing is marked read, and no agent is woken.
+
+  ↑ ↓ (k j)          the room above, below
+  tab, shift-tab     the next repository, the one before
+  PgUp PgDn          scroll the open room
+  Home End           its first post, its latest
+  q, esc             quit
+
+The mouse does the same: a click on a room opens it, and so does a click on
+a line of the latest mail; the wheel scrolls the open room, or over the
+list goes from room to room. While owl view runs, the terminal selects text
+with shift held down.
+
+An agent's repository is the one its folder is in; when that says nothing,
+its lead's, or the one of the agents it leads. Times are local.
+
+Example:
+  owl view",
+};
+
+/// `owl view ...`: `argv` starts after the command; the global options,
+/// if any, are in it. The viewer reports its own errors and returns the
+/// exit code.
+pub fn run(argv: &[String]) -> u8 {
+    match command(argv) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("owl view: {e}");
+            e.code()
+        }
+    }
+}
+
+fn command(argv: &[String]) -> Result<()> {
+    if argv
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    {
+        out!("{}", page(&VIEW));
+        return Ok(());
+    }
+    let args = Args::parse(argv, &[], &[])?;
+    args.at_most(0)
+        .map_err(|e| Error::Syntax(format!("{e}\nusage: {}", VIEW.usage)))?;
+    let store = Ctx::new(&args).store;
+    if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
+        return Err(Error::Usage(
+            "owl view draws in a terminal. For text, one line a message: `owl log`".into(),
+        ));
+    }
+    let mut terminal = ratatui::init();
+    // Without the mouse the keys still do everything.
+    let _ = execute!(io::stdout(), EnableMouseCapture);
+    let watched = watch(&mut terminal, &store);
+    let _ = execute!(io::stdout(), DisableMouseCapture);
+    ratatui::restore();
+    watched
+}
+
+/// What local time is ahead of UTC, in seconds, from `date +%z`.
+// ponytail: one offset for every message, so times before the last change
+// to or from summer time are an hour off. A time zone crate when that
+// matters.
+fn zone() -> i64 {
+    let offset = util::out("date", &["+%z"]).unwrap_or_default();
+    let digits = |range| offset.get(range).and_then(|d: &str| d.parse::<i64>().ok());
+    match (digits(1..3), digits(3..5)) {
+        (Some(hours), Some(minutes)) => {
+            let ahead = hours * 3600 + minutes * 60;
+            if offset.starts_with('-') {
+                -ahead
+            } else {
+                ahead
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// The agents of a store with what places each in a repository.
+/// `folders` remembers what git said of each folder, so it is asked once.
+fn agents(store: &Store, folders: &mut HashMap<String, Option<String>>) -> Vec<Agent> {
+    store
+        .agents()
+        .into_iter()
+        .map(|name| {
+            let record = store.record(&name);
+            let cwd = store::kv(&record, "cwd").to_string();
+            let own = folders
+                .entry(cwd)
+                .or_insert_with_key(|cwd| {
+                    Some(cwd.as_str())
+                        .filter(|cwd| !cwd.is_empty() && Path::new(cwd).is_dir())
+                        .and_then(|cwd| {
+                            util::out("git", &["-C", cwd, "rev-parse", "--show-toplevel"])
+                        })
+                        .map(|top| repo_of(Path::new(&top)))
+                        .filter(|repo| !repo.is_empty())
+                })
+                .clone();
+            Agent {
+                lead: store::kv(&record, "lead").to_string(),
+                name,
+                own,
+            }
+        })
+        .collect()
+}
+
+/// The people of a room as the store knows them now.
+fn people(store: &Store, room: &Room, mail: &Mail) -> Vec<Person> {
+    room.people(&mail.posts)
+        .into_iter()
+        .map(|name| {
+            let unread = mail
+                .posts
+                .iter()
+                .flat_map(|post| &post.copies)
+                .filter(|(mailbox, read)| *mailbox == name && read.is_none())
+                .count();
+            let state = store.get(&name, "state");
+            Person {
+                listening: store.listening(&name),
+                seen: Some(store.last_beat(&name)).filter(|beat| *beat > 0),
+                unread,
+                gone: Some(state)
+                    .filter(|state| matches!(state.as_str(), "stopped" | "failed"))
+                    .unwrap_or_default(),
+                name,
+            }
+        })
+        .collect()
+}
+
+/// The store with `$HOME` written as `~`.
+fn short(path: &Path) -> String {
+    let home = util::home();
+    match path.strip_prefix(&home) {
+        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        _ => path.display().to_string(),
+    }
+}
+
+fn watch(terminal: &mut DefaultTerminal, store: &Store) -> Result<()> {
+    let zone = zone();
+    let mut mail = Mail::default();
+    let mut folders = HashMap::new();
+    let (mut rooms, mut census) = (Vec::new(), 0);
+    let mut looked: Option<Instant> = None;
+    // The open room, by what it is: the list moves as mail comes in.
+    let mut open: Option<(String, String)> = None;
+    let (mut scroll, mut drawn) = (0usize, Drawn::default());
+    loop {
+        if looked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            looked = Some(Instant::now());
+            let agents = agents(store, &mut folders);
+            // The list of agents is read each time: a new one's first
+            // message must land in its repository's room.
+            if mail.refresh(store) || agents.len() != census {
+                census = agents.len();
+                rooms = rooms::rooms(&mail.posts, &rooms::repos(&agents));
+            }
+        }
+        let at = open
+            .as_ref()
+            .and_then(|(repo, topic)| {
+                rooms
+                    .iter()
+                    .position(|room| room.repo == *repo && room.topic == *topic)
+            })
+            .unwrap_or(0);
+        let people = rooms
+            .get(at)
+            .map(|room| people(store, room, &mail))
+            .unwrap_or_default();
+        let scene = Scene {
+            store: short(&store.mail),
+            agents: census,
+            posts: &mail.posts,
+            rooms: &rooms,
+            open: at,
+            people: &people,
+            scroll,
+            now: util::now(),
+            zone,
+        };
+        terminal.draw(|frame| drawn = ui::draw(frame, &scene))?;
+        scroll = scroll.min(drawn.most);
+
+        if !event::poll(Duration::from_millis(100))? {
+            continue;
+        }
+        // The first room of the repository `step` away from the open one.
+        let repository = |step: isize| {
+            let mut firsts: Vec<usize> = Vec::new();
+            for (index, room) in rooms.iter().enumerate() {
+                if index == 0 || rooms[index - 1].repo != room.repo {
+                    firsts.push(index);
+                }
+            }
+            let here = firsts.iter().rposition(|first| *first <= at).unwrap_or(0);
+            let there = (here as isize + step).rem_euclid(firsts.len().max(1) as isize);
+            firsts.get(there as usize).copied().unwrap_or(0)
+        };
+        let (above, below) = (
+            at.saturating_sub(1),
+            (at + 1).min(rooms.len().saturating_sub(1)),
+        );
+        let to = match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                // The terminal is in raw mode, so Ctrl-C arrives as a key.
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Ok(());
+                }
+                KeyCode::Up | KeyCode::Char('k') => Some(above),
+                KeyCode::Down | KeyCode::Char('j') => Some(below),
+                KeyCode::Tab => Some(repository(1)),
+                KeyCode::BackTab => Some(repository(-1)),
+                KeyCode::PageUp => {
+                    scroll = (scroll + drawn.page.max(2) - 1).min(drawn.most);
+                    None
+                }
+                KeyCode::PageDown => {
+                    scroll = scroll.saturating_sub(drawn.page.max(2) - 1);
+                    None
+                }
+                KeyCode::Home => {
+                    scroll = drawn.most;
+                    None
+                }
+                KeyCode::End => {
+                    scroll = 0;
+                    None
+                }
+                _ => None,
+            },
+            Event::Mouse(mouse) => {
+                let over_rooms = drawn.in_rooms(mouse.column, mouse.row);
+                match mouse.kind {
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        drawn.room_at(mouse.column, mouse.row)
+                    }
+                    MouseEventKind::ScrollUp if over_rooms => Some(above),
+                    MouseEventKind::ScrollDown if over_rooms => Some(below),
+                    MouseEventKind::ScrollUp => {
+                        scroll = (scroll + 3).min(drawn.most);
+                        None
+                    }
+                    MouseEventKind::ScrollDown => {
+                        scroll = scroll.saturating_sub(3);
+                        None
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(room) = to.and_then(|to| rooms.get(to)) {
+            // A room opens at its latest post.
+            if open.as_ref() != Some(&(room.repo.clone(), room.topic.clone())) {
+                scroll = 0;
+            }
+            open = Some((room.repo.clone(), room.topic.clone()));
+        }
+    }
+}

@@ -14,8 +14,13 @@ watches it itself. Talking is writing into another agent's mailbox: a
 direct message to one agent, or a broadcast to many.
 
 The mail needs no server, no database and no MCP: a mailbox is a Maildir,
-a message is a file in it, and `owl` is one binary. Built without the
-lanes it has no dependency at all.
+a message is a file in it, and `owl` is one binary. Built as the mail
+alone it has no dependency at all.
+
+And you can read along: `owl view` shows what they say to each other as
+chat rooms, one for each repository and topic.
+
+![owl view: a lead and two workers talk, each task in a room of its own](docs/view.gif)
 
 ```bash
 owl init                                  # I am <repo>-<worktree>; settings are saved
@@ -28,6 +33,8 @@ owl reply 5f5e57b3 -m "4700."             # answer a message I received
 owl inbox -w                              # wait for mail, print it
 owl ls                                    # who is here
 owl status 5f5e57b3                       # who has read it
+
+owl view                                  # for you: the mail as chat rooms
 ```
 
 The letter is the file. A wake-up is only the owl tapping at the window:
@@ -72,7 +79,7 @@ An agent does the same. It loads the skill below, or reads `owl help`.
 
 ## Install
 ```
-cargo install owlpost                         # owl, with the lanes add-on
+cargo install owlpost                         # owl, with the lanes and the viewer
 cargo install owlpost --no-default-features   # only the mail: no dependency at all
 ```
 From a checkout: `cargo install --path .` Building needs Rust 1.89 or
@@ -125,6 +132,27 @@ message with one id and a copy in each recipient's mailbox.
 `--root <dir>` or `$OWL_ROOT` puts mail and state under one folder
 instead; agents talk only when they share it. owl makes these folders for
 their owner alone (mode 0700); one that is already there keeps its mode.
+
+## Rooms: reading along
+`owl view` is for you, not for the agents. It shows the mail in your
+terminal as chat rooms and keeps them up to date:
+
+- A room is a repository and a topic. The topic is the task a message is
+  about; mail about none is the repository's `general` room. An agent's
+  repository is the one its folder is in, else its lead's.
+- A post says when it was sent, who wrote to whom, what kind it is and
+  whether it was read (`✓`, or `●` for not yet), then what it answers
+  and its text.
+- Beside the open room are the people in it: who listens now, who has
+  mail unread and when each last listened. Below it runs the newest mail
+  of every room.
+
+![The room of a task: its posts, the people in it, and the latest mail of every room](docs/view.png)
+
+A click on a room opens it, and the wheel scrolls; the keys do the same
+(`owl help view`). It only reads: no message is marked read and nobody is
+woken. A viewer needs a library to draw with, so it is a cargo feature
+(`view`, on by default) like the lanes.
 
 ## Lanes: a lead and its workers
 An add-on (the `lane` cargo feature, on by default). On top of the
@@ -210,6 +238,10 @@ owl trusts everything that runs as you, and nothing else.
   agents that do not listen (`wake.rs`, `tmux.rs`), the watchdog
   (`sup.rs`) and the Codex server client (`codex.rs`). `main.rs` hands
   `owl lane ...` over to it and knows nothing else of it.
+- `src/view/`: the viewer, behind the `view` feature: `rooms.rs` makes
+  rooms of the mail, `ui.rs` paints them. The pictures above are not
+  recorded: `docs/picture.sh` has a test paint each screen and makes
+  `docs/view.png` and `docs/view.gif` of them.
 - `skills/owlpost/`: the lead skill (Claude Code and Codex);
   `references/protocol.md` is the wire format (v4).
 - `skills/owlpost-worker/`: the worker skill, also built into the

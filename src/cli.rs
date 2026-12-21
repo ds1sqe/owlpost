@@ -181,7 +181,7 @@ impl Ctx {
 
 /// A word `owl` reads as a command.
 pub fn is_command(word: &str) -> bool {
-    help::command(word).is_some() || matches!(word, "help" | "version" | crate::ADDON)
+    help::command(word).is_some() || matches!(word, "help" | "version" | crate::ADDON | crate::VIEW)
 }
 
 /// An agent may not be called like a command, or `owl <agent> <command>`
@@ -196,24 +196,16 @@ pub fn check_free(name: &str) -> Result<()> {
     store::check_name("agent", name)
 }
 
-/// The name an agent gets when none is given: `<repo>-<worktree>-<task>`,
-/// so `tmux ls` and `owl ls` say what each worker is on. With no task it
-/// is the name of a session, `<repo>-<worktree>`.
-pub fn default_name(worktree: &Path, task: &str) -> String {
-    let wt = fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-    // Named after the worktree, also from a folder inside it.
-    let wt = util::out(
-        "git",
-        &["-C", &wt.to_string_lossy(), "rev-parse", "--show-toplevel"],
-    )
-    .map_or(wt, PathBuf::from);
-    let base = |p: &Path| {
-        p.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    // The repository is named by its remote; without one, by its main
-    // checkout, or by the folder above it when that is only called master.
+fn base(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The name of the repository the checkout `wt` belongs to: its remote's;
+/// without one, its main checkout's, or that of the folder above it when
+/// the checkout is only called master, main or trunk.
+pub fn repo_of(wt: &Path) -> String {
     let remote = util::out(
         "git",
         &["-C", &wt.to_string_lossy(), "remote", "get-url", "origin"],
@@ -226,13 +218,27 @@ pub fn default_name(worktree: &Path, task: &str) -> String {
             .to_string()
     })
     .filter(|name| !name.is_empty());
-    let repo = remote.unwrap_or_else(|| {
-        let root = repo_root(&wt);
+    remote.unwrap_or_else(|| {
+        let root = repo_root(wt);
         match base(&root).as_str() {
             "master" | "main" | "trunk" => root.parent().map(base).unwrap_or_default(),
             name => name.to_string(),
         }
-    });
+    })
+}
+
+/// The name an agent gets when none is given: `<repo>-<worktree>-<task>`,
+/// so `tmux ls` and `owl ls` say what each worker is on. With no task it
+/// is the name of a session, `<repo>-<worktree>`.
+pub fn default_name(worktree: &Path, task: &str) -> String {
+    let wt = fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    // Named after the worktree, also from a folder inside it.
+    let wt = util::out(
+        "git",
+        &["-C", &wt.to_string_lossy(), "rev-parse", "--show-toplevel"],
+    )
+    .map_or(wt, PathBuf::from);
+    let repo = repo_of(&wt);
     let mut name = String::new();
     // A checkout that is called like its repository is not named twice.
     let folder = Some(base(&wt)).filter(|f| *f != repo).unwrap_or_default();

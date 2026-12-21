@@ -13,7 +13,7 @@ mod util;
 /// broadcast reaches it, and it is never taken for gone.
 const POSTMASTER: &str = "postmaster";
 
-/// The one add-on: workers in lanes. Its module knows the mail; the mail
+/// The add-on: workers in lanes. Its module knows the mail; the mail
 /// knows only this word, and hands `owl lane ...` over.
 const ADDON: &str = "lane";
 #[cfg(feature = "lane")]
@@ -24,6 +24,22 @@ mod lane {
     pub fn run(_: &[String]) -> u8 {
         eprintln!(
             "owl: this owl was built without lanes; `cargo install owlpost` builds it with them"
+        );
+        1
+    }
+}
+
+/// The viewer, for a human: the mail as chat rooms. Its module knows the
+/// mail; the mail knows only this word, and hands `owl view` over.
+const VIEW: &str = "view";
+#[cfg(feature = "view")]
+mod view;
+#[cfg(not(feature = "view"))]
+mod view {
+    pub const ABOUT: &str = "";
+    pub fn run(_: &[String]) -> u8 {
+        eprintln!(
+            "owl: this owl was built without the viewer; `cargo install owlpost` builds it with it"
         );
         1
     }
@@ -99,6 +115,10 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
         argv.extend(global);
         return Ok(lane::run(&argv));
     }
+    if cmd == VIEW {
+        argv.extend(global);
+        return Ok(view::run(&argv));
+    }
     if matches!(cmd.as_str(), "help" | "--help" | "-h") {
         return show_help(argv.first().map(String::as_str));
     }
@@ -123,7 +143,7 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
 
 /// The front page. What it says about the add-on is the add-on's own text.
 fn overview() -> String {
-    help::OVERVIEW.replace("{addon}", lane::ABOUT)
+    help::OVERVIEW.replace("{addon}", &format!("{}{}", view::ABOUT, lane::ABOUT))
 }
 
 fn show_help(topic: Option<&str>) -> Result<u8> {
@@ -131,6 +151,7 @@ fn show_help(topic: Option<&str>) -> Result<u8> {
         None => out!("{}", overview()),
         Some("protocol") => out!("{}", PROTOCOL.trim_end()),
         Some(ADDON) => return Ok(lane::run(&["help".to_string()])),
+        Some(VIEW) => return Ok(view::run(&["--help".to_string()])),
         Some("files") => out!("{}", help::FILES),
         Some("env") => out!("{}", help::ENV),
         Some("names") => out!("{}", help::NAMES),
@@ -144,7 +165,9 @@ fn show_help(topic: Option<&str>) -> Result<u8> {
 }
 
 /// The guides `owl help <topic>` prints, besides the command pages.
-const TOPICS: [&str; 6] = ["protocol", "files", "env", "names", "report", "lane"];
+const TOPICS: [&str; 7] = [
+    "protocol", "files", "env", "names", "report", "lane", "view",
+];
 
 fn unknown(what: &str, name: &str) -> Error {
     let topics: &[&str] = if what == "command" { &[] } else { &TOPICS };

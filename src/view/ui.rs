@@ -1,0 +1,1030 @@
+//! Painting the rooms: a header, the rooms and the people of the open one
+//! on the left, its posts over the latest of every room on the right, and
+//! a row of keys.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line as Row, Span};
+use ratatui::widgets::{Block, Paragraph};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::rooms::{Post, Room};
+use crate::util;
+
+/// What a clock takes at the start of a post's first row; the rows below
+/// it are indented as far.
+const INDENT: usize = 6;
+
+/// One of the open room's people, as the store knows it now.
+pub struct Person {
+    pub name: String,
+    /// Its own watch or wait is running.
+    pub listening: bool,
+    /// When it last listened; `None` when it never did.
+    pub seen: Option<u64>,
+    /// Mail in its mailbox that it has not read, from any room.
+    pub unread: usize,
+    /// `stopped` or `failed` for a lane that is gone; empty otherwise.
+    pub gone: String,
+}
+
+/// Everything one frame shows.
+pub struct Scene<'a> {
+    /// Where the mail is.
+    pub store: String,
+    pub agents: usize,
+    pub posts: &'a [Post],
+    pub rooms: &'a [Room],
+    /// The room that is open: its place in `rooms`.
+    pub open: usize,
+    pub people: &'a [Person],
+    /// Rows scrolled up from the newest post of the open room.
+    pub scroll: usize,
+    /// Seconds since the epoch.
+    pub now: u64,
+    /// What local time is ahead of UTC, in seconds.
+    pub zone: i64,
+}
+
+/// What the frame turned out to be, for the keys that scroll and for the
+/// mouse.
+#[derive(Clone, Default)]
+pub struct Drawn {
+    /// The rows of the open room that fit.
+    pub page: usize,
+    /// How far up it can be scrolled.
+    pub most: usize,
+    /// Where the list of rooms is on the screen, and the room each of its
+    /// rows stands for (`None`: the name of a repository).
+    rooms: (Rect, Vec<Option<usize>>),
+    /// The same for the newest mail of every room.
+    latest: (Rect, Vec<Option<usize>>),
+}
+
+impl Drawn {
+    /// The room shown at a place on the screen: a row of the list of
+    /// rooms, or a line of the latest mail.
+    pub fn room_at(&self, column: u16, row: u16) -> Option<usize> {
+        [&self.rooms, &self.latest]
+            .into_iter()
+            .filter(|(area, _)| area.contains(Position::new(column, row)))
+            .find_map(|(area, rooms)| *rooms.get(usize::from(row - area.y))?)
+    }
+
+    /// Whether a place on the screen is in the list of rooms.
+    pub fn in_rooms(&self, column: u16, row: u16) -> bool {
+        self.rooms.0.contains(Position::new(column, row))
+    }
+}
+
+fn dim() -> Style {
+    Style::new().fg(Color::DarkGray)
+}
+
+fn bold() -> Style {
+    Style::new().add_modifier(Modifier::BOLD)
+}
+
+/// The color of a name, the same wherever it stands and whenever owl
+/// runs. Twelve hues that read on a dark and on a light terminal.
+pub fn hue(name: &str) -> Color {
+    const HUES: [u8; 12] = [39, 208, 77, 213, 220, 44, 141, 203, 113, 180, 111, 175];
+    // FNV-1a: the standard library's hasher is seeded anew for each run.
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    Color::Indexed(HUES[hash as usize % HUES.len()])
+}
+
+fn kind_style(kind: &str) -> Style {
+    match kind {
+        "question" => Style::new().fg(Color::Yellow),
+        "answer" => Style::new().fg(Color::Green),
+        "done" => bold().fg(Color::LightGreen),
+        "blocked" => bold().fg(Color::Red),
+        "stop" => Style::new().fg(Color::Red),
+        "fix" => Style::new().fg(Color::Magenta),
+        "rebase" => Style::new().fg(Color::Cyan),
+        "note" => Style::new(),
+        // The handshake and receipts: said for the protocol's sake.
+        _ => dim(),
+    }
+}
+
+/// `2026-12-21T14:02:11` in local time.
+fn local(at: u64, zone: i64) -> String {
+    util::iso(at.saturating_add_signed(zone))
+}
+
+fn clock(at: u64, zone: i64) -> String {
+    local(at, zone)[11..16].to_string()
+}
+
+fn day(at: u64, zone: i64) -> String {
+    local(at, zone)[..10].to_string()
+}
+
+/// `text` cut to at most `cells` cells of the terminal.
+pub fn cut(text: &str, cells: usize) -> String {
+    let mut used = 0;
+    text.chars()
+        .take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used <= cells
+        })
+        .collect()
+}
+
+/// `text` cut or padded to exactly `cells` cells.
+fn fit(text: &str, cells: usize) -> String {
+    let cut = cut(text, cells);
+    let pad = cells.saturating_sub(cut.width());
+    cut + &" ".repeat(pad)
+}
+
+/// One line of a message as rows at most `width` cells wide. Words stay
+/// whole when they fit, and what the line is indented by stays with its
+/// first row: mail quotes code.
+pub fn wrap(line: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let lead: String = line
+        .chars()
+        .take_while(|c| *c == ' ')
+        .take(width / 2)
+        .collect();
+    let mut used = lead.width();
+    let mut rows = vec![lead];
+    let mut fresh = true;
+    for word in line.split_whitespace() {
+        if !fresh && used + 1 + word.width() <= width {
+            let row = rows.last_mut().expect("there is always a row");
+            row.push(' ');
+            row.push_str(word);
+            used += 1 + word.width();
+            continue;
+        }
+        if !fresh {
+            rows.push(String::new());
+            used = 0;
+        }
+        fresh = false;
+        // A word wider than a row is cut where the row ends.
+        for c in word.chars() {
+            let cells = c.width().unwrap_or(0);
+            if used > 0 && used + cells > width {
+                rows.push(String::new());
+                used = 0;
+            }
+            rows.last_mut().expect("there is always a row").push(c);
+            used += cells;
+        }
+    }
+    rows
+}
+
+/// Whether a post was read: by its one recipient, or by how many of a
+/// broadcast's.
+fn receipt(post: &Post) -> Span<'static> {
+    let (unread, copies) = (post.unread(), post.copies.len());
+    match (unread, copies) {
+        (0, _) => Span::styled(" ✓", Style::new().fg(Color::Green)),
+        (_, 1) => Span::styled(" ●", Style::new().fg(Color::Yellow)),
+        _ => Span::styled(
+            format!(" ● {}/{copies} read", copies - unread),
+            Style::new().fg(Color::Yellow),
+        ),
+    }
+}
+
+/// The sender and the address of a post, each in its color.
+fn parties(post: &Post) -> Vec<Span<'static>> {
+    // A broadcast's address is nobody's name.
+    let to_style = if post.to == "all" || post.to.contains('*') {
+        bold()
+    } else {
+        Style::new().fg(hue(&post.to))
+    };
+    vec![
+        Span::styled(post.from.clone(), bold().fg(hue(&post.from))),
+        Span::styled(" → ", dim()),
+        Span::styled(post.to.clone(), to_style),
+    ]
+}
+
+/// A post as the rows of a conversation: when, who to whom, what kind
+/// and whether it was read; what it answers; its text.
+pub fn post_rows(post: &Post, posts: &[Post], width: usize, zone: i64) -> Vec<Row<'static>> {
+    let margin = || Span::raw(" ".repeat(INDENT));
+    let inside = width.saturating_sub(INDENT);
+    let mut first = vec![Span::styled(format!("{} ", clock(post.at, zone)), dim())];
+    first.extend(parties(post));
+    first.push(Span::raw("  "));
+    first.push(Span::styled(post.kind.clone(), kind_style(&post.kind)));
+    first.push(receipt(post));
+    let mut rows = vec![Row::from(first)];
+    if !post.re.is_empty() {
+        let quote = Style::new()
+            .fg(Color::DarkGray)
+            .add_modifier(Modifier::ITALIC);
+        let asked = match posts.iter().find(|p| p.id == post.re) {
+            Some(asked) => format!("↳ {}: {}", asked.from, asked.headline()),
+            // The answered message is gone; its id is what is left.
+            None => format!("↳ {}", post.re.get(..8).unwrap_or(&post.re)),
+        };
+        rows.push(Row::from(vec![
+            margin(),
+            Span::styled(cut(&asked, inside), quote),
+        ]));
+    }
+    for line in &post.text {
+        for row in wrap(line, inside) {
+            rows.push(Row::from(vec![margin(), Span::raw(row)]));
+        }
+    }
+    if !post.refs.is_empty() {
+        let refs = cut(&format!("refs {}", post.refs), inside);
+        rows.push(Row::from(vec![margin(), Span::styled(refs, dim())]));
+    }
+    rows.push(Row::default());
+    rows
+}
+
+fn header_row(scene: &Scene) -> Row<'static> {
+    let unread: usize = scene.rooms.iter().map(|room| room.unread).sum();
+    let mut spans = vec![Span::styled(
+        " owlpost ",
+        bold().fg(Color::Black).bg(Color::Yellow),
+    )];
+    if let Some(room) = scene.rooms.get(scene.open) {
+        spans.push(Span::styled(format!("  {}  ", room_name(room)), bold()));
+    }
+    spans.push(Span::styled(
+        format!(
+            " {} agents  {} messages  {unread} unread   {}   live {}",
+            scene.agents,
+            scene.posts.len(),
+            scene.store,
+            &local(scene.now, scene.zone)[11..19],
+        ),
+        dim(),
+    ));
+    Row::from(spans)
+}
+
+/// `reovim # ux58`: a room by its repository and topic.
+fn room_name(room: &Room) -> String {
+    if room.repo.is_empty() {
+        format!("# {}", room.title())
+    } else {
+        format!("{} # {}", room.repo, room.title())
+    }
+}
+
+/// The rooms under their repositories, the room each row stands for, and
+/// which row the open one is.
+fn room_rows(scene: &Scene, width: usize) -> (Vec<Row<'static>>, Vec<Option<usize>>, usize) {
+    let (mut rows, mut stands_for, mut open_row) = (Vec::new(), Vec::new(), 0);
+    let mut repo: Option<&str> = None;
+    for (index, room) in scene.rooms.iter().enumerate() {
+        if repo != Some(room.repo.as_str()) {
+            repo = Some(&room.repo);
+            stands_for.push(None);
+            rows.push(match room.repo.as_str() {
+                "" => Row::from(Span::styled("no repository", dim())),
+                name => Row::from(Span::styled(cut(name, width), bold())),
+            });
+        }
+        let open = index == scene.open;
+        if open {
+            open_row = rows.len();
+        }
+        let unread = match room.unread {
+            0 => "     ".to_string(),
+            n => fit(&format!(" ●{n}"), 5),
+        };
+        let age = util::age(scene.now.saturating_sub(room.last));
+        let topic = fit(room.title(), width.saturating_sub(2 + 4 + 5));
+        stands_for.push(Some(index));
+        // The open room is one bar, in whatever colors the terminal has.
+        rows.push(if open {
+            Row::from(format!("▸ {topic}{age:>4}{unread}"))
+                .style(bold().add_modifier(Modifier::REVERSED))
+        } else {
+            Row::from(vec![
+                Span::raw(format!("  {topic}")),
+                Span::styled(format!("{age:>4}"), dim()),
+                Span::styled(unread, Style::new().fg(Color::Yellow)),
+            ])
+        });
+    }
+    (rows, stands_for, open_row)
+}
+
+fn people_rows(scene: &Scene, width: usize) -> Vec<Row<'static>> {
+    let name_cells = width.saturating_sub(2 + 7 + 8);
+    let mut rows = vec![Row::from(Span::styled(
+        format!("  {}{:>7}{:>8}", fit("", name_cells), "unread", "seen"),
+        dim(),
+    ))];
+    for person in scene.people {
+        let mark = if person.listening {
+            Span::styled("● ", Style::new().fg(Color::Green))
+        } else {
+            Span::styled("○ ", dim())
+        };
+        let unread = match person.unread {
+            0 => Span::styled(format!("{:>7}", "-"), dim()),
+            n => Span::styled(format!("{n:>7}"), Style::new().fg(Color::Yellow)),
+        };
+        let seen = match (person.listening, person.gone.as_str(), person.seen) {
+            (true, _, _) => "now".to_string(),
+            (_, gone, _) if !gone.is_empty() => gone.to_string(),
+            (_, _, Some(at)) => util::age(scene.now.saturating_sub(at)),
+            (_, _, None) => "never".to_string(),
+        };
+        rows.push(Row::from(vec![
+            mark,
+            Span::styled(fit(&person.name, name_cells), bold().fg(hue(&person.name))),
+            unread,
+            Span::styled(format!("{seen:>8}"), dim()),
+        ]));
+    }
+    rows
+}
+
+/// The newest posts of every room, one row each, and the room of each.
+fn latest_rows(
+    scene: &Scene,
+    width: usize,
+    height: usize,
+) -> (Vec<Row<'static>>, Vec<Option<usize>>) {
+    let mut room_of = vec![usize::MAX; scene.posts.len()];
+    for (index, room) in scene.rooms.iter().enumerate() {
+        for post in &room.posts {
+            room_of[*post] = index;
+        }
+    }
+    let from = scene.posts.len().saturating_sub(height);
+    let stands_for = room_of[from..]
+        .iter()
+        .map(|room| Some(*room).filter(|room| *room < scene.rooms.len()))
+        .collect();
+    let rows = scene.posts[from..]
+        .iter()
+        .zip(&room_of[from..])
+        .map(|(post, room)| {
+            let room = scene.rooms.get(*room).map(room_name).unwrap_or_default();
+            let mut spans = vec![
+                Span::styled(format!("{} ", clock(post.at, scene.zone)), dim()),
+                Span::styled(format!("{room}  "), Style::new().fg(Color::Cyan)),
+            ];
+            spans.extend(parties(post));
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(post.kind.clone(), kind_style(&post.kind)));
+            let used: usize = spans.iter().map(Span::width).sum();
+            let rest = cut(
+                &format!(": {}", post.headline()),
+                width.saturating_sub(used),
+            );
+            spans.push(Span::raw(rest));
+            Row::from(spans)
+        })
+        .collect();
+    (rows, stands_for)
+}
+
+/// The posts of the open room as rows, with a rule where a day begins.
+fn open_rows(scene: &Scene, room: &Room, width: usize) -> Vec<Row<'static>> {
+    let mut rows = Vec::new();
+    let mut shown: Option<String> = None;
+    for post in room
+        .posts
+        .iter()
+        .filter_map(|index| scene.posts.get(*index))
+    {
+        let date = day(post.at, scene.zone);
+        if shown.as_ref() != Some(&date) {
+            rows.push(Row::from(Span::styled(format!("── {date} ──"), dim())));
+            shown = Some(date);
+        }
+        rows.extend(post_rows(post, scene.posts, width, scene.zone));
+    }
+    rows
+}
+
+pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
+    let [header, body, keys] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
+    frame.render_widget(Paragraph::new(header_row(scene)), header);
+    frame.render_widget(
+        Paragraph::new(
+            "q quit  ↑/↓ or click room  tab repository  PgUp/PgDn or wheel scroll  Home/End first/latest",
+        )
+        .style(dim()),
+        keys,
+    );
+    let side = (body.width / 3).clamp(24, 40).min(body.width);
+    let [left, right] =
+        Layout::horizontal([Constraint::Length(side), Constraint::Min(0)]).areas(body);
+    let people = (scene.people.len() as u16 + 3).min(left.height / 2);
+    let [rooms, people] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(people)]).areas(left);
+    let [open, latest] =
+        Layout::vertical([Constraint::Percentage(72), Constraint::Percentage(28)]).areas(right);
+
+    // A quiet frame: what is said stands out, not the box around it.
+    let pane = |frame: &mut Frame, area: Rect, title: String, rows: Vec<Row<'static>>| {
+        let block = Block::bordered()
+            .border_style(dim())
+            .title(Span::styled(title, Style::reset()));
+        frame.render_widget(Paragraph::new(rows).block(block), area);
+    };
+    let inner = |area: Rect| Block::bordered().inner(area);
+
+    // The rooms, with the open one in sight.
+    let space = inner(rooms);
+    let (rows, stands_for, open_row) = room_rows(scene, space.width as usize);
+    let height = space.height as usize;
+    let top = open_row
+        .saturating_sub(height / 2)
+        .min(rows.len().saturating_sub(height));
+    let rows = rows.into_iter().skip(top).take(height).collect();
+    let mut drawn = Drawn {
+        rooms: (
+            space,
+            stands_for.into_iter().skip(top).take(height).collect(),
+        ),
+        ..Drawn::default()
+    };
+    pane(frame, rooms, format!(" Rooms {} ", scene.rooms.len()), rows);
+
+    let rows = people_rows(scene, inner(people).width as usize);
+    pane(frame, people, " People ".to_string(), rows);
+
+    let space = inner(latest);
+    let (rows, stands_for) = latest_rows(scene, space.width as usize, space.height as usize);
+    drawn.latest = (space, stands_for);
+    pane(frame, latest, " Latest ".to_string(), rows);
+
+    let space = inner(open);
+    drawn.page = space.height as usize;
+    let page = drawn.page;
+    let Some(room) = scene.rooms.get(scene.open) else {
+        let rows = vec![
+            Row::default(),
+            Row::from("  No mail here yet."),
+            Row::from(Span::styled(
+                "  Agents write with `owl send`; a room opens with the first message.",
+                dim(),
+            )),
+        ];
+        pane(frame, open, " owl view ".to_string(), rows);
+        return drawn;
+    };
+    let rows = open_rows(scene, room, space.width as usize);
+    let most = rows.len().saturating_sub(page);
+    let scroll = scene.scroll.min(most);
+    let title = match scroll {
+        0 => format!(" {}  {} posts ", room_name(room), room.posts.len()),
+        up => format!(" {}  {} posts  ↑{up} ", room_name(room), room.posts.len()),
+    };
+    let rows = rows.into_iter().skip(most - scroll).take(page).collect();
+    pane(frame, open, title, rows);
+    drawn.most = most;
+    drawn
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+
+    use super::*;
+    use crate::view::rooms::{self, tests::post};
+
+    /// The screen as lines of text.
+    fn text(buffer: &Buffer) -> Vec<String> {
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()))
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn paint(scene: &Scene, width: u16, height: u16) -> (Buffer, Drawn) {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut drawn = Drawn::default();
+        terminal.draw(|frame| drawn = draw(frame, scene)).unwrap();
+        (terminal.backend().buffer().clone(), drawn)
+    }
+
+    /// A lead and two workers in one repository, as the README shows them.
+    fn talk() -> (Vec<Post>, HashMap<String, String>, Vec<Person>) {
+        let t0 = 1_797_840_000; // 2026-12-21T08:00:00Z
+        let said =
+            |at: u64, from: &str, to: &str, task: &str, kind: &str, re: usize, text: &[&str]| {
+                let mut post = post(t0 + at, from, to, task, true);
+                post.kind = kind.into();
+                post.text = text.iter().map(|line| line.to_string()).collect();
+                if re > 0 {
+                    post.re = format!("{:08}-0000-4000-8000-000000000000", t0 + re as u64);
+                }
+                post
+            };
+        let (lead, auth, port) = ("atlas-master", "atlas-auth-login", "atlas-api-port");
+        let mut posts = vec![
+            said(
+                0,
+                lead,
+                auth,
+                "login",
+                "hello",
+                0,
+                &[
+                    "name: atlas-auth-login",
+                    "task: login",
+                    "brief: plans/login.md",
+                ],
+            ),
+            said(
+                41,
+                auth,
+                lead,
+                "login",
+                "hello-ack",
+                0,
+                &["epoch: 3fa9c1d0"],
+            ),
+            said(
+                60,
+                lead,
+                port,
+                "port",
+                "hello",
+                0,
+                &["name: atlas-api-port", "task: port"],
+            ),
+            said(
+                95,
+                port,
+                lead,
+                "port",
+                "hello-ack",
+                60,
+                &["epoch: 7b20e4aa"],
+            ),
+            said(
+                400,
+                port,
+                lead,
+                "port",
+                "question",
+                0,
+                &[
+                    "Which port does the dev server take?",
+                    "",
+                    "4700 is used by the mail tests, 4701 is free.",
+                ],
+            ),
+            said(
+                460,
+                lead,
+                port,
+                "port",
+                "answer",
+                400,
+                &["Take 4701.", "", "Say so in docs/ports.md as well."],
+            ),
+            said(
+                1300,
+                port,
+                lead,
+                "port",
+                "done",
+                0,
+                &[
+                    "The dev server listens on 4701.",
+                    "",
+                    "cargo test: 212 passed. Report in .owl/report.md.",
+                ],
+            ),
+            said(
+                1500,
+                auth,
+                lead,
+                "login",
+                "question",
+                0,
+                &["Should a wrong password count against the rate limit?"],
+            ),
+            said(
+                1560,
+                lead,
+                auth,
+                "login",
+                "answer",
+                1500,
+                &[
+                    "Yes: five tries a minute, per account.",
+                    "",
+                    "    limit = Limit::per_minute(5)",
+                ],
+            ),
+            said(
+                1600,
+                lead,
+                "atlas-*",
+                "",
+                "rebase",
+                0,
+                &["master moved to 4be1f02: rebase before you go on."],
+            ),
+            said(
+                2400,
+                auth,
+                lead,
+                "login",
+                "blocked",
+                0,
+                &[
+                    "The session table has no column for the device.",
+                    "",
+                    "A migration is needed first; that is outside my task.",
+                ],
+            ),
+            said(
+                2460,
+                lead,
+                auth,
+                "login",
+                "fix",
+                2400,
+                &["Add the column in this lane: migration 0007."],
+            ),
+        ];
+        posts[1].re = posts[0].id.clone();
+        posts[9].copies = vec![(auth.into(), Some(t0 + 1700)), (port.into(), None)];
+        posts[11].copies = vec![(auth.into(), None)];
+        posts[11].refs = "file:migrations/0007_device.sql".into();
+        let repo_of = [lead, auth, port]
+            .map(|agent| (agent.to_string(), "atlas".to_string()))
+            .into();
+        let person = |name: &str, listening, seen, unread, gone: &str| Person {
+            name: name.into(),
+            listening,
+            seen,
+            unread,
+            gone: gone.into(),
+        };
+        let people = vec![
+            person(lead, true, Some(t0 + 2500), 0, ""),
+            person(auth, false, Some(t0 + 2380), 1, ""),
+        ];
+        (posts, repo_of, people)
+    }
+
+    fn scene<'a>(
+        posts: &'a [Post],
+        rooms: &'a [Room],
+        people: &'a [Person],
+        open: usize,
+    ) -> Scene<'a> {
+        Scene {
+            store: "~/.local/share/owlpost".into(),
+            agents: 3,
+            posts,
+            rooms,
+            open,
+            people,
+            scroll: 0,
+            now: 1_797_840_000 + 2500,
+            zone: 9 * 3600,
+        }
+    }
+
+    #[test]
+    fn a_room_reads_as_a_conversation() {
+        let (posts, repo_of, people) = talk();
+        let rooms = rooms::rooms(&posts, &repo_of);
+        let open = rooms.iter().position(|room| room.topic == "login").unwrap();
+        let (buffer, drawn) = paint(&scene(&posts, &rooms, &people, open), 120, 60);
+        let screen = text(&buffer).join("\n");
+        for part in [
+            " owlpost   atlas # login",
+            "3 agents  12 messages  2 unread",
+            "live 17:41:40",
+            // The rooms of the repository, the newest first, and the open one.
+            "│atlas",
+            "▸ login",
+            "●1",
+            "  general",
+            "  port",
+            // Who is in it, and whether they listen.
+            "● atlas-master",
+            "○ atlas-auth-login",
+            // A post: local time, who to whom, the kind, read or not.
+            "17:25 atlas-auth-login → atlas-master  question ✓",
+            "17:41 atlas-master → atlas-auth-login  fix ●",
+            "↳ atlas-auth-login: The session table has no column for the device.",
+            "Add the column in this lane: migration 0007.",
+            "refs file:migrations/0007_device.sql",
+            "    limit = Limit::per_minute(5)",
+            "── 2026-12-21 ──",
+            // Every room's newest, below.
+            "atlas # general  atlas-master → atlas-*  rebase: master moved",
+        ] {
+            assert!(screen.contains(part), "no {part:?} in:\n{screen}");
+        }
+        assert_eq!(drawn.most, 0, "the whole room fits:\n{screen}");
+        // A click finds its room: a row of the list, or a line of the
+        // latest mail. A repository's name and the open room's text are
+        // no room.
+        let row_of = |part: &str| {
+            let rows = text(&buffer);
+            rows.iter().position(|row| row.contains(part)).unwrap() as u16
+        };
+        let port = rooms.iter().position(|room| room.topic == "port");
+        let general = rooms.iter().position(|room| room.topic.is_empty());
+        assert_eq!(drawn.room_at(4, row_of("│  port")), port);
+        assert_eq!(drawn.room_at(4, row_of("│atlas")), None);
+        assert_eq!(drawn.room_at(60, row_of("rebase: master moved")), general);
+        assert_eq!(
+            drawn.room_at(60, row_of("Add the column in this lane")),
+            None
+        );
+        assert!(drawn.in_rooms(4, row_of("│  port")) && !drawn.in_rooms(60, 5));
+        // A name has one color, wherever it stands.
+        assert_eq!(hue("atlas-master"), hue("atlas-master"));
+    }
+
+    #[test]
+    fn a_long_room_scrolls_and_a_small_terminal_holds() {
+        let (posts, repo_of, people) = talk();
+        let rooms = rooms::rooms(&posts, &repo_of);
+        let open = rooms.iter().position(|room| room.topic == "login").unwrap();
+        let mut scene = scene(&posts, &rooms, &people, open);
+        let (buffer, drawn) = paint(&scene, 80, 16);
+        assert!(drawn.most > 0 && text(&buffer).join("\n").contains("migration 0007"));
+        // Scrolled as far as it goes, the first post is in sight and the
+        // newest is not.
+        scene.scroll = usize::MAX;
+        let screen = text(&paint(&scene, 80, 16).0).join("\n");
+        assert!(
+            screen.contains("hello") && !screen.contains("migration 0007"),
+            "{screen}"
+        );
+        assert!(screen.contains(&format!("↑{}", drawn.most)), "{screen}");
+        // No size is too small to paint, and no store too empty.
+        for (width, height) in [(1, 1), (10, 3), (30, 8), (200, 60)] {
+            paint(&scene, width, height);
+        }
+        let empty = Scene {
+            posts: &[],
+            rooms: &[],
+            people: &[],
+            ..scene
+        };
+        assert!(
+            text(&paint(&empty, 100, 20).0)
+                .join("\n")
+                .contains("No mail here yet.")
+        );
+    }
+
+    #[test]
+    fn text_wraps_by_what_the_terminal_draws() {
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("    let x = 1;", 40), ["    let x = 1;"]);
+        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrap("", 10), [""]);
+        // A Korean letter takes two cells.
+        assert_eq!(wrap("가나다라 마바", 6), ["가나다", "라", "마바"]);
+        assert_eq!(
+            (cut("가나다", 5), fit("ab", 4)),
+            ("가나".to_string(), "ab  ".to_string())
+        );
+    }
+
+    /// The color of a cell as a browser names it.
+    fn hex(color: Color, default: &str) -> String {
+        const BASE: [&str; 16] = [
+            "#1d1f21", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#c5c8c6",
+            "#666666", "#ff6c6b", "#c3e88d", "#ffd866", "#82aaff", "#c792ea", "#89ddff", "#ffffff",
+        ];
+        let indexed = |n: u8| match n {
+            0..16 => BASE[n as usize].to_string(),
+            16..232 => {
+                let n = n - 16;
+                let level = |v: u8| if v == 0 { 0 } else { 55 + 40 * u32::from(v) };
+                format!(
+                    "#{:02x}{:02x}{:02x}",
+                    level(n / 36),
+                    level(n / 6 % 6),
+                    level(n % 6)
+                )
+            }
+            _ => {
+                let gray = 8 + 10 * (u32::from(n) - 232);
+                format!("#{gray:02x}{gray:02x}{gray:02x}")
+            }
+        };
+        match color {
+            Color::Black => indexed(0),
+            Color::Red => indexed(1),
+            Color::Green => indexed(2),
+            Color::Yellow => indexed(3),
+            Color::Blue => indexed(4),
+            Color::Magenta => indexed(5),
+            Color::Cyan => indexed(6),
+            Color::Gray => indexed(7),
+            Color::DarkGray => indexed(8),
+            Color::LightRed => indexed(9),
+            Color::LightGreen => indexed(10),
+            Color::LightYellow => indexed(11),
+            Color::LightBlue => indexed(12),
+            Color::LightMagenta => indexed(13),
+            Color::LightCyan => indexed(14),
+            Color::White => indexed(15),
+            Color::Indexed(n) => indexed(n),
+            Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+            Color::Reset => default.to_string(),
+        }
+    }
+
+    /// The screen as a picture: each run of cells of one style is a
+    /// `<text>` of exactly its width, so any monospace font lines up.
+    fn svg(buffer: &Buffer) -> String {
+        const CELL: f32 = 8.4;
+        const LINE: f32 = 18.0;
+        const PAD: f32 = 12.0;
+        let (ink, paper) = ("#c5c8c6", "#16181d");
+        let (columns, lines) = (buffer.area.width, buffer.area.height);
+        let (width, height) = (
+            f32::from(columns) * CELL + 2.0 * PAD,
+            f32::from(lines) * LINE + 2.0 * PAD,
+        );
+        let mut out = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width:.0} {height:.0}\" \
+             font-family=\"'JetBrains Mono', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, Consolas, monospace\" \
+             font-size=\"14\">\n<rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"{paper}\"/>\n"
+        );
+        // The frames are strokes, so that they join whatever the font.
+        let mut frames = String::new();
+        for y in 0..lines {
+            for x in 0..columns {
+                let (left, top) = (PAD + f32::from(x) * CELL, PAD + f32::from(y) * LINE);
+                let (right, bottom) = (left + CELL, top + LINE);
+                let (mid, half) = (left + CELL / 2.0, top + LINE / 2.0);
+                frames += &match buffer[(x, y)].symbol() {
+                    "─" => format!("M{left:.1} {half:.1}H{right:.1}"),
+                    "│" => format!("M{mid:.1} {top:.1}V{bottom:.1}"),
+                    "┌" => format!("M{mid:.1} {bottom:.1}V{half:.1}H{right:.1}"),
+                    "┐" => format!("M{left:.1} {half:.1}H{mid:.1}V{bottom:.1}"),
+                    "└" => format!("M{mid:.1} {top:.1}V{half:.1}H{right:.1}"),
+                    "┘" => format!("M{left:.1} {half:.1}H{mid:.1}V{top:.1}"),
+                    _ => String::new(),
+                };
+            }
+        }
+        let frame = hex(Color::DarkGray, ink);
+        out += &format!("<path d=\"{frames}\" fill=\"none\" stroke=\"{frame}\"/>\n");
+        let drawn = |symbol: &str| !matches!(symbol, "─" | "│" | "┌" | "┐" | "└" | "┘");
+        for y in 0..lines {
+            let mut x = 0;
+            while x < columns {
+                let cell = &buffer[(x, y)];
+                let style = (cell.fg, cell.bg, cell.modifier);
+                let mut run = String::new();
+                let start = x;
+                while x < columns
+                    && (
+                        buffer[(x, y)].fg,
+                        buffer[(x, y)].bg,
+                        buffer[(x, y)].modifier,
+                    ) == style
+                {
+                    let symbol = buffer[(x, y)].symbol();
+                    run.push_str(if drawn(symbol) { symbol } else { " " });
+                    x += 1;
+                }
+                let reversed = style.2.contains(Modifier::REVERSED);
+                let (mut fg, mut bg) = (hex(style.0, ink), hex(style.1, paper));
+                if reversed {
+                    (fg, bg) = (bg, fg);
+                }
+                let (left, cells) = (PAD + f32::from(start) * CELL, f32::from(x - start) * CELL);
+                if bg != paper {
+                    out += &format!(
+                        "<rect x=\"{left:.1}\" y=\"{:.1}\" width=\"{cells:.1}\" height=\"{LINE}\" fill=\"{bg}\"/>\n",
+                        PAD + f32::from(y) * LINE
+                    );
+                }
+                if run.trim().is_empty() {
+                    continue;
+                }
+                let mut look = String::new();
+                if style.2.contains(Modifier::BOLD) {
+                    look += " font-weight=\"bold\"";
+                }
+                if style.2.contains(Modifier::ITALIC) {
+                    look += " font-style=\"italic\"";
+                }
+                let run = run
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;");
+                out += &format!(
+                    "<text x=\"{left:.1}\" y=\"{:.1}\" textLength=\"{cells:.1}\" lengthAdjust=\"spacingAndGlyphs\" \
+                     xml:space=\"preserve\" fill=\"{fg}\"{look}>{run}</text>\n",
+                    PAD + f32::from(y) * LINE + 13.5
+                );
+            }
+        }
+        out + "</svg>\n"
+    }
+
+    /// The talk as it came about: the screen after each message was sent,
+    /// and again once it was read. Each frame is the posts so far, the
+    /// topic of the open room and the time.
+    fn story() -> Vec<(Vec<Post>, &'static str, u64)> {
+        let (all, _, _) = talk();
+        let mut frames = Vec::new();
+        for sent in 1..=all.len() {
+            // Whoever reads along opens the room that is busy.
+            let topic = if (3..=7).contains(&sent) {
+                "port"
+            } else {
+                "login"
+            };
+            let mut posts = all[..sent].to_vec();
+            let at = posts[sent - 1].at;
+            let read = posts[sent - 1].copies.clone();
+            for copy in &mut posts[sent - 1].copies {
+                copy.1 = None;
+            }
+            frames.push((posts.clone(), topic, at + 2));
+            if read.iter().any(|(_, read)| read.is_some()) {
+                posts[sent - 1].copies = read;
+                frames.push((posts, topic, at + 20));
+            }
+        }
+        frames
+    }
+
+    /// `docs/picture.sh` runs this and makes the README's pictures of
+    /// what it writes: `target/pictures/frame-NN.svg`, the screen as the
+    /// viewer paints it at each step of the story.
+    #[test]
+    #[ignore = "writes target/pictures/*.svg"]
+    fn the_pictures_in_the_readme() {
+        let (_, repo_of, _) = talk();
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/pictures");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        for (number, (posts, topic, now)) in story().into_iter().enumerate() {
+            let rooms = rooms::rooms(&posts, &repo_of);
+            let open = rooms
+                .iter()
+                .position(|room| room.topic == topic)
+                .unwrap_or(0);
+            // The people as the store would know them: the lead listens,
+            // a worker with mail to read is busy.
+            let people: Vec<Person> = rooms[open]
+                .people(&posts)
+                .into_iter()
+                .map(|name| {
+                    let unread = posts
+                        .iter()
+                        .flat_map(|post| &post.copies)
+                        .filter(|(mailbox, read)| *mailbox == name && read.is_none())
+                        .count();
+                    Person {
+                        listening: name == "atlas-master" || unread == 0,
+                        seen: Some(now - 15),
+                        unread,
+                        gone: String::new(),
+                        name,
+                    }
+                })
+                .collect();
+            let scene = Scene {
+                now,
+                ..scene(&posts, &rooms, &people, open)
+            };
+            let (buffer, _) = paint(&scene, 118, 46);
+            std::fs::write(out.join(format!("frame-{number:02}.svg")), svg(&buffer)).unwrap();
+        }
+    }
+}

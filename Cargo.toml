@@ -1,6 +1,6 @@
 [package]
 name = "owlpost"
-version = "0.3.4"
+version = "0.4.0"
 edition = "2024"
 # File::lock, which keeps two writers of one record apart.
 rust-version = "1.89"
@@ -10,6 +10,8 @@ repository = "https://github.com/ds1sqe/owlpost"
 readme = "README.md"
 keywords = ["agents", "maildir", "claude", "codex", "tmux"]
 categories = ["command-line-utilities", "development-tools"]
+# The README's pictures are read from the repository, not from the crate.
+exclude = ["/docs/*.png", "/docs/*.gif"]
 
 [[bin]]
 name = "owl"
@@ -18,10 +20,15 @@ path = "src/main.rs"
 [dependencies]
 # Only the lanes need it: the Codex server speaks JSON-RPC.
 serde_json = { version = "1", optional = true }
+# Only the viewer needs these: it draws in a terminal.
+ratatui = { version = "0.30", optional = true, default-features = false, features = ["crossterm"] }
+unicode-width = { version = "0.2", optional = true }
 
 [features]
-default = ["lane"]
+default = ["lane", "view"]
 # Workers in lanes, `owl lane ...`: starting and stopping Codex or Claude
-# workers, the watchdog and the Codex server client. Without it owl is
-# only the mail, and has no dependency.
+# workers, the watchdog and the Codex server client.
 lane = ["dep:serde_json"]
+# The mail as chat rooms in a terminal, for a human: `owl view`. Without
+# this and the lanes owl is only the mail, and has no dependency.
+view = ["dep:ratatui", "dep:unicode-width"]

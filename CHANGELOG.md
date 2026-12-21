@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.3.4 (unreleased)
+## 0.4.0 (unreleased)
+- `owl view`: the mail as chat rooms in a terminal, for you to read
+  along. A room for each repository and topic, the people in it and
+  whether they listen, read receipts, and the newest mail of every room,
+  kept up to date, by keys or by mouse. It only reads. Behind the new
+  cargo feature `view` (on by default; it brings ratatui).
+  `cargo install owlpost --no-default-features` is still the mail alone,
+  with no dependency.
 - The mail and state folders are made for their owner alone (mode 0700).
   A store an older owl made keeps its mode:
   `chmod 700 ~/.local/share/owlpost ~/.local/state/owlpost`.

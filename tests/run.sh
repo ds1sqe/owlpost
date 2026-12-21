@@ -509,6 +509,44 @@ check "an unknown agent does not" '! owl --as ag1 send nobody -m x 2>&1 | grep -
 check "no command prints the overview and exits 2" 'owl 2>&1 >/dev/null | grep -q "^Mail$"; owl >/dev/null 2>&1; [ $? -eq 2 ]'
 check "help carries both skills and the protocol" 'owl lane help lead | grep -q "^# owlpost (lead)" && owl lane help worker | grep -q "^# owlpost worker" && owl help protocol | grep -q "^# owlpost protocol (v4)" && ! owl lane help worker | grep -q "^description:"'
 
+# The viewer: the mail as chat rooms, in a terminal of its own. A room is a
+# repository and a topic, and the viewer only reads.
+export OWL_ROOT=$T/viewroot
+git init -q "$T/atlas"; vs=owlview-$$; sessions="$sessions $vs"
+A add atlas-lead cwd="$T/atlas"; A add atlas-w1 lead=atlas-lead; A add passer
+vq=$(owl atlas-lead send atlas-w1 question --task login -m "Which port?" --no-wake)
+owl atlas-w1 inbox >/dev/null
+owl atlas-w1 reply "$vq" -m "Take 4701." --no-wake >/dev/null
+owl passer send atlas-lead -m "Lunch at noon." --no-wake >/dev/null
+snap() { (cd "$OWL_ROOT" && find . | sort | xargs stat -c '%n %s %Y' | cksum); }
+before=$(snap)
+tmux new-session -d -s "$vs" -x 120 -y 30 "env OWL_ROOT=$OWL_ROOT $R/target/debug/owl view"
+screen() { tmux capture-pane -p -t "=$vs:"; }
+for _ in $(seq 20); do screen | grep -q "Lunch at noon" && break; sleep 0.5; done
+shot=$(screen)
+check "view opens the newest room, under its repository, with the others beside it" 'grep -q "^ owlpost   atlas # general " <<<"$shot" && grep -q "│atlas" <<<"$shot" && grep -q "▸ general" <<<"$shot" && grep -q "│  login " <<<"$shot" && grep -q "3 agents  3 messages  2 unread" <<<"$shot"'
+check "an agent with no folder of its own is placed by its lead, a stranger by whom it writes to" 'grep -q "passer → atlas-lead  note ●" <<<"$shot" && ! grep -q "no repository" <<<"$shot"'
+check "the viewer changes nothing in the store" '[ "$(snap)" = "$before" ]'
+tmux send-keys -t "=$vs:" Down; sleep 1; shot=$(screen)
+check "a room reads as a conversation: who to whom, the kind, read or not, what it answers" 'grep -q "atlas-lead → atlas-w1  question ✓" <<<"$shot" && grep -q "atlas-w1 → atlas-lead  answer ●" <<<"$shot" && grep -q "↳ atlas-lead: Which port?" <<<"$shot" && grep -q "      Take 4701\." <<<"$shot"'
+owl atlas-lead send atlas-w1 fix --task login -m "Use 4702 after all." --no-wake >/dev/null
+for _ in $(seq 10); do screen | grep -q "Use 4702 after all" && break; sleep 0.5; done
+check "mail that comes in while it runs appears by itself" 'screen | grep -q "atlas-lead → atlas-w1  fix ●" && screen | grep -q "Use 4702 after all\."'
+owl atlas-w1 inbox >/dev/null
+for _ in $(seq 10); do screen | grep -q "fix ✓" && break; sleep 0.5; done
+check "and is marked read when its recipient reads it" 'screen | grep -q "atlas-lead → atlas-w1  fix ✓"'
+# A click, as a terminal reports one: the button, the column and the row,
+# counted from 1. The fifth row is the second room of the list.
+tmux send-keys -t "=$vs:" -l $'\033[<0;5;5M'; tmux send-keys -t "=$vs:" -l $'\033[<0;5;5m'
+for _ in $(seq 10); do screen | grep -q "▸ general" && break; sleep 0.5; done
+check "a click on a room opens it" 'screen | grep -q "^ owlpost   atlas # general " && screen | grep -q "▸ general" && screen | grep -q "│  login "'
+tmux send-keys -t "=$vs:" q
+for _ in $(seq 10); do tmux has-session -t "=$vs" 2>/dev/null || break; sleep 0.5; done
+check "q ends the viewer" '! tmux has-session -t "=$vs" 2>/dev/null'
+err=$(owl view </dev/null 2>&1 >/dev/null); rc=$?
+check "without a terminal it says where text is to be had" '[ $rc -eq 2 ] && grep -q "owl log" <<<"$err"'
+check "the viewer has its page, and its word is no agent name" 'owl help | grep -q "^  view " && owl help view | grep -q "^usage: owl view" && owl view --help | grep -q "^usage: owl view" && ! A add view 2>/dev/null'
+
 # Lanes, with a stand-in for the Codex CLI: an optional trust dialog, the
 # handshake, then one inbox read per line typed into its pane. It runs owl
 # with no option and no variable of its own.
