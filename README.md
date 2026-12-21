@@ -1,5 +1,8 @@
 # owlpost
 
+[![ci](https://github.com/ds1sqe/owlpost/actions/workflows/ci.yml/badge.svg)](https://github.com/ds1sqe/owlpost/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/owlpost.svg)](https://crates.io/crates/owlpost)
+
 Two agent sessions on one machine cannot talk to each other. A Claude Code
 session in one worktree and a Codex session in another each see their own
 terminal and nothing else; what one has to tell the other goes through
