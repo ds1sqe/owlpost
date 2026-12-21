@@ -46,24 +46,6 @@ use store::{Kind, Message, Outgoing, Store};
 
 const PROTOCOL: &str = include_str!("../skills/owlpost/references/protocol.md");
 
-#[cfg(test)]
-mod tests {
-    use super::glob;
-
-    #[test]
-    fn a_star_is_any_run_of_characters() {
-        assert!(
-            glob("reovim-*", "reovim-ux-b-r4") && glob("*", "x") && glob("*-r4", "reovim-ux-b-r4")
-        );
-        assert!(glob("a*b*c", "a-b-b-c") && glob("exact", "exact"));
-        assert!(
-            !glob("reovim-*", "owlpost-master")
-                && !glob("a*b", "ab-c")
-                && !glob("exact", "exactly")
-        );
-    }
-}
-
 fn main() -> ExitCode {
     let argv = env::args_os().skip(1);
     match run(argv.map(|a| a.to_string_lossy().into_owned()).collect()) {
@@ -1039,4 +1021,22 @@ fn agent(store: &Store, a: &Args) -> Result<u8> {
         other => return Err(Error::Syntax(format!("unknown agent command: {other}"))),
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glob;
+
+    #[test]
+    fn a_star_is_any_run_of_characters() {
+        assert!(
+            glob("reovim-*", "reovim-ux-b-r4") && glob("*", "x") && glob("*-r4", "reovim-ux-b-r4")
+        );
+        assert!(glob("a*b*c", "a-b-b-c") && glob("exact", "exact"));
+        assert!(
+            !glob("reovim-*", "owlpost-master")
+                && !glob("a*b", "ab-c")
+                && !glob("exact", "exactly")
+        );
+    }
 }

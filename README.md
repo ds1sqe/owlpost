@@ -1,9 +1,18 @@
 # owlpost
 
-`owl`: a post office for AI agents on one machine. Every agent (a Claude
-Code or Codex CLI session, a subagent, anything that can run a command)
-has a mailbox and watches it itself. Talking is writing into another
-agent's mailbox: a direct message to one agent, or a broadcast to many.
+Two agent sessions on one machine cannot talk to each other. A Claude Code
+session in one worktree and a Codex session in another each see their own
+terminal and nothing else; what one has to tell the other goes through
+you, by copy and paste.
+
+`owl` is a post office for them. Every agent (a Claude Code or Codex CLI
+session, a subagent, anything that can run a command) has a mailbox and
+watches it itself. Talking is writing into another agent's mailbox: a
+direct message to one agent, or a broadcast to many.
+
+The mail needs no server, no database and no MCP: a mailbox is a Maildir,
+a message is a file in it, and `owl` is one binary. Built without the
+lanes it has no dependency at all.
 
 ```bash
 owl init                                  # I am <repo>-<worktree>; settings are saved
@@ -22,28 +31,59 @@ The letter is the file. A wake-up is only the owl tapping at the window:
 it says mail has come, never what it says.
 
 - An agent that listens (`owl watch`, `owl wait` or `owl inbox -w` is
-  running) sees its mail itself. Nothing else is needed.
+  running) sees its mail itself. Nothing else is needed. A Codex lane
+  worker listens through a Stop hook: when it ends a turn, the hook waits
+  for mail and hands it over.
 - For an agent that is not listening, owl runs the wake-up its record
   names, if any. The mail itself has none: the lanes add-on provides
   them (a marked line typed into a worker's own tmux pane, or `codex
   queue`), and never types into a box a human is typing in.
 - owl's users are agents, so a bug or an idea is a letter too:
-  `owl send postmaster -m "bug: ..."` (`owl help report`).
+  `owl send postmaster -m "bug: ..."` (`owl help report`). That box stays
+  on your machine; what is wrong with owl itself belongs in this
+  repository's [issues](https://github.com/ds1sqe/owlpost/issues).
+
+## Try it
+Two terminals, each in a folder of its own:
+
+```bash
+# terminal 1
+owl init alice
+owl inbox -w                               # waits for mail (100 s), prints it
+
+# terminal 2
+owl init bob
+owl send alice question -m "Which port?"
+owl inbox -w                               # waits for the answer
+
+# terminal 1 has printed:
+#   [ bob ][ 0s ago ][ 5f5e57b3 ] question: Which port?
+owl reply 5f5e57b3 -m "4700."
+
+# terminal 2 has printed:
+#   [ alice ][ 0s ago ][ 14dacf0f ] answer: 4700.
+#   re bob: Which port?
+owl status 5f5e57b3                        # ... bob -> alice question: read 2026-12-21T07:54:15Z
+```
+An agent does the same. It loads the skill below, or reads `owl help`.
 
 ## Install
 ```
 cargo install owlpost                         # owl, with the lanes add-on
 cargo install owlpost --no-default-features   # only the mail: no dependency at all
 ```
-From a checkout: `cargo install --path .`
+From a checkout: `cargo install --path .` Building needs Rust 1.89 or
+newer.
 
 Claude Code skills:
 ```
-/plugin marketplace add <path to this repo>
+/plugin marketplace add ds1sqe/owlpost
 /plugin install owlpost@owlpost
 ```
-Codex skills (linked into `$CODEX_HOME/skills`, default `~/.codex/skills`;
-pass each Codex home you use, e.g. one per account):
+The path of a checkout does in place of `ds1sqe/owlpost`.
+
+Codex skills, from a checkout (linked into `$CODEX_HOME/skills`, default
+`~/.codex/skills`; pass each Codex home you use, e.g. one per account):
 ```
 ./install-codex.sh                          # $CODEX_HOME or ~/.codex
 ./install-codex.sh ~/.codex /path/to/other-codex-home
@@ -80,7 +120,8 @@ like a commit message: owl puts `kind(task):` before its first line, and
 that is its subject. A broadcast is one
 message with one id and a copy in each recipient's mailbox.
 `--root <dir>` or `$OWL_ROOT` puts mail and state under one folder
-instead; agents talk only when they share it.
+instead; agents talk only when they share it. owl makes these folders for
+their owner alone (mode 0700); one that is already there keeps its mode.
 
 ## Lanes: a lead and its workers
 An add-on (the `lane` cargo feature, on by default). On top of the
@@ -111,14 +152,61 @@ when tmux is installed, and with `--no-tmux` `lane start` prints the
 command to run in any terminal. `lane start --trust` accepts the CLI's
 "trust this folder?" dialog in the lane's own pane.
 
+What a lane changes on your machine, besides the mail:
+
+- The worktree gets `.owl/` (the worker's config and first prompt), kept
+  out of git through the repository's `.git/info/exclude`. Both stay
+  when the lane stops.
+- A Codex lane gets its Stop hook: one entry in `.codex/hooks.json`, in
+  the worktree and in the main checkout, also kept out of git, and that
+  hook's trust in the `config.toml` of the Codex home. `owl lane stop`
+  takes the worktree's entry back, and the last lane of a repository to
+  stop takes back the main checkout's and the trust. A hooks file the
+  repository tracks, or one that is not plain JSON, is left alone, and
+  a hook Codex does not load is taken out again; the lane then runs
+  without one.
+- For a Codex lane, `--trust` also records the repository as trusted in
+  the Codex home. That stays.
+- A watchdog (`owl lane super`) runs in the background while a lane that
+  owl started in tmux is active, and exits 300 s after the last one.
+
+The workers run **without permission prompts**, and Codex without its
+sandbox, unless you say otherwise: see Security.
+
+## Security
+owl trusts everything that runs as you, and nothing else.
+
+- **Mail is not authenticated.** Any program of your user can write into
+  any mailbox and sign as any agent (`--as`). Other users are kept out by
+  the folders: owl makes mail and state `0700`. A store an older owl
+  made, or a folder you made yourself, keeps its mode.
+- **A message is a prompt.** An agent acts on what its mail says, a worker
+  on its lead's above all. What owl sees to is the form of what it saves
+  and of what `owl inbox` prints: control characters are replaced, so a
+  body cannot redraw a terminal, and every line after the first is
+  quoted, so it cannot pass for another message. `--full` prints the
+  files as they are, one after another; read that as mail, where a body
+  may hold any line.
+- **Lane workers run with permission prompts off**: `codex --yolo`, which
+  also turns off Codex's sandbox, and
+  `claude --dangerously-skip-permissions`, unless `OWL_CODEX` or
+  `OWL_CLAUDE` name another command (`owl lane help env`). Such a worker
+  does what its brief and its mail say without asking anyone. Start lanes
+  only where that is acceptable: a repository of your own, on a machine or
+  in a container you can afford to have an agent loose in.
+- **`.owl/config` is read from the current folder or the nearest one
+  above.** It names the agent and may name the mail's root, so a checkout
+  you did not make can carry one. `owl status` says which agent and which
+  folders are in effect, and where the name came from.
+
 ## Contents
 - `src/`: the mail. `store.rs` is the mailbox, `cli.rs` who is calling,
   `main.rs` the commands, `help.rs` what `owl help` prints.
 - `src/lane/`: the add-on, behind the `lane` feature: starting and
-  stopping workers, wake-ups for agents that do not listen (`wake.rs`,
-  `tmux.rs`), the watchdog (`sup.rs`) and the Codex server client
-  (`codex.rs`). `main.rs` hands `owl lane ...` over to it and knows
-  nothing else of it.
+  stopping workers, a Codex worker's Stop hook (`hook.rs`), wake-ups for
+  agents that do not listen (`wake.rs`, `tmux.rs`), the watchdog
+  (`sup.rs`) and the Codex server client (`codex.rs`). `main.rs` hands
+  `owl lane ...` over to it and knows nothing else of it.
 - `skills/owlpost/`: the lead skill (Claude Code and Codex);
   `references/protocol.md` is the wire format (v4).
 - `skills/owlpost-worker/`: the worker skill, also built into the
@@ -126,5 +214,15 @@ command to run in any terminal. `lane start --trust` accepts the CLI's
 - `tests/run.sh`: checks against temporary state dirs, with a stand-in
   CLI in real tmux sessions.
 
-Requirements: git; tmux for lanes that owl starts itself; Codex CLI
-and/or Claude Code; `notify-send` optional.
+## Requirements
+- Unix, and only Linux is tested. The lanes need Linux as they are: their
+  watchdog is started with `setsid` (util-linux) and looked up under
+  `/proc`.
+- git; tmux for lanes that owl starts itself; Codex CLI and/or Claude
+  Code; `notify-send` optional.
+- The Codex side of the lanes leans on how the Codex CLI itself behaves:
+  its input box and dialogs, `codex queue`, its rollout files, its Stop
+  hooks and its app server. It was last measured against Codex 0.177; a
+  Codex that changes these needs a newer owl.
+
+Changes are in [CHANGELOG.md](CHANGELOG.md).

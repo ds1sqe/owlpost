@@ -1,7 +1,9 @@
 [package]
 name = "owlpost"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2024"
+# File::lock, which keeps two writers of one record apart.
+rust-version = "1.89"
 description = "A post office for AI coding agents on one machine: a mailbox per agent, direct messages and broadcasts, and worker lanes for Claude Code and Codex CLI"
 license = "MIT"
 repository = "https://github.com/ds1sqe/owlpost"

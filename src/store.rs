@@ -21,7 +21,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -318,6 +318,22 @@ impl Store {
         }
     }
 
+    /// Create a folder of the store. Mail and state are their owner's
+    /// alone: the top folder `dir` lies under is made 0700, as the XDG
+    /// specification asks of a directory it has to make, so nothing below
+    /// needs a mode of its own. One that is already there keeps its mode.
+    pub fn make_dir(&self, dir: &Path) -> io::Result<()> {
+        for top in [&self.mail, &self.state] {
+            if dir.starts_with(top) {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(top)?;
+            }
+        }
+        fs::create_dir_all(dir)
+    }
+
     /// An agent's Maildir.
     pub fn mailbox(&self, agent: &str) -> PathBuf {
         self.mail.join(agent)
@@ -356,7 +372,7 @@ impl Store {
     #[allow(dead_code)] // for add-ons; the mail itself has no call for it
     pub fn log(&self, event: &str) {
         let dir = self.state.join("log");
-        let _ = fs::create_dir_all(&dir);
+        let _ = self.make_dir(&dir);
         if let Ok(mut f) = File::options()
             .create(true)
             .append(true)
@@ -420,9 +436,9 @@ impl Store {
     pub fn put(&self, agent: &str, pairs: &[(&str, &str)]) -> Result<()> {
         check_name("agent", agent)?;
         let dir = self.agent_state(agent);
-        fs::create_dir_all(&dir)?;
+        self.make_dir(&dir)?;
         for folder in ["tmp", "new", "cur"] {
-            fs::create_dir_all(self.mailbox(agent).join(folder))?;
+            self.make_dir(&self.mailbox(agent).join(folder))?;
         }
         // Two programs may update one record at the same time; without the
         // lock one would write back the other's old keys.
@@ -706,6 +722,10 @@ mod tests {
         let store = Store::at(&root);
         store.put("lead", &[]).unwrap();
         store.put("w1", &[("kind", "codex")]).unwrap();
+        // The store is its owner's alone.
+        for top in [&store.mail, &store.state] {
+            assert_eq!(fs::metadata(top).unwrap().mode() & 0o777, 0o700);
+        }
         let question = Outgoing {
             from: "w1",
             to: "lead",

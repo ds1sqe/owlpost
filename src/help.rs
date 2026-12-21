@@ -77,7 +77,12 @@ change owl yourself unless that is your task.
 
 The maintainer reads the box with `owl postmaster inbox`, and `owl ls` shows
 how many reports wait. A broadcast does not reach it, and no agent can take
-its name.";
+its name.
+
+The box is on this machine, so it is read by whoever looks after owl here.
+What is wrong with owl itself belongs with its authors, as an issue at
+https://github.com/ds1sqe/owlpost/issues. Passing a report on is for the
+human to do: that page is public, and an agent does not post there.";
 
 pub const FILES: &str = "\
 Where owl keeps things
@@ -92,7 +97,9 @@ State and logs:
   ~/.local/state/owlpost/agents/<agent>/watch   heartbeat of its `owl watch` or `owl wait`
   ~/.local/state/owlpost/log/owl.log            what add-ons report: wake-ups and the like
 
-$XDG_DATA_HOME moves the mail, $XDG_STATE_HOME the state.
+$XDG_DATA_HOME moves the mail, $XDG_STATE_HOME the state. owl makes both
+folders for their owner alone (mode 0700); one that is already there keeps
+the mode it has.
 
 One folder instead: --root <dir>, else $OWL_ROOT, else `root:` in .owl/config.
 Mail is then <dir>/mail and state <dir>/state. Agents can talk only when they

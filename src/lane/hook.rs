@@ -126,10 +126,10 @@ fn tracked(dir: &Path) -> bool {
 /// Write the hook into the repository and have Codex trust it. Returns
 /// the key Codex knows it by. `trust_project` also marks the repository
 /// trusted, as answering Codex's trust dialog would; without that trust
-/// Codex loads no project hook.
+/// Codex loads no project hook. A hook Codex ends up not running is taken
+/// out again: every file goes back to what it was.
 pub fn install(home: &Path, wt: &Path, exe: &Path, trust_project: bool) -> Result<String> {
     let main = repo_root(wt);
-    let m = main.to_string_lossy().into_owned();
     if tracked(&main) || tracked(wt) {
         return Err(Error::Failed(format!(
             "the repository tracks {FILE}, which owl leaves alone"
@@ -151,8 +151,12 @@ pub fn install(home: &Path, wt: &Path, exe: &Path, trust_project: bool) -> Resul
     if wt != main {
         files.push((wt_path, &mut wt_file));
     }
+    // The files this call changes, as they were.
+    let mut before = Vec::new();
+    let mut written = Ok(());
     for (path, file) in files {
         if group_in(file).as_ref() != Some(&ours) {
+            before.push((path.clone(), file.clone()));
             let mut stop = file["hooks"]["Stop"]
                 .as_array()
                 .cloned()
@@ -160,11 +164,28 @@ pub fn install(home: &Path, wt: &Path, exe: &Path, trust_project: bool) -> Resul
             stop.retain(|g| !is_ours(g));
             stop.push(ours.clone());
             file["hooks"]["Stop"] = Value::Array(stop);
-            write(&path, file)?;
+            written = write(&path, file);
+            if written.is_err() {
+                break;
+            }
         }
     }
-    git_exclude(&main, FILE);
+    let key = written.and_then(|()| {
+        git_exclude(&main, FILE);
+        trust(home, wt, &main, &cmd, trust_project)
+    });
+    if key.is_err() {
+        for (path, was) in &before {
+            let _ = write(path, was);
+        }
+    }
+    key
+}
 
+/// Have Codex trust the hook it loads for `wt` with the command `cmd`, and
+/// return its key.
+fn trust(home: &Path, wt: &Path, main: &Path, cmd: &str, trust_project: bool) -> Result<String> {
+    let m = main.to_string_lossy();
     let mut codex = Local::start(home)?;
     if trust_project {
         codex.write(
@@ -178,7 +199,7 @@ pub fn install(home: &Path, wt: &Path, exe: &Path, trust_project: bool) -> Resul
         .into_iter()
         .flatten()
         .flat_map(|e| e["hooks"].as_array().cloned().unwrap_or_default())
-        .find(|h| h["eventName"] == "stop" && h["command"].as_str() == Some(cmd.as_str()))
+        .find(|h| h["eventName"] == "stop" && h["command"].as_str() == Some(cmd))
         .ok_or_else(|| {
             Error::Failed(format!(
                 "Codex loads no hook for {}: {m} is not a trusted project (lane start --trust)",

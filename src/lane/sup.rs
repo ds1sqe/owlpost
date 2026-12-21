@@ -65,7 +65,7 @@ fn lock_file(store: &Store) -> std::io::Result<File> {
 
 pub fn run(store: &Store) -> Result<()> {
     let state = &store.state;
-    fs::create_dir_all(state.join("agents"))?;
+    store.make_dir(&state.join("agents"))?;
     let lock = lock_file(store)?;
     if lock.try_lock().is_err() {
         out!("a supervisor already runs for {}", state.display());

@@ -8,7 +8,17 @@ cargo build --quiet --manifest-path "$R/Cargo.toml" || exit 1
 export PATH=$R/target/debug:$PATH
 # The caller may itself be an agent in tmux; these checks must not be.
 unset OWL_AGENT TMUX TMUX_PANE CODEX_HOME
-T=$(mktemp -d)
+# The folder as owl names it: absolute, with links resolved (on macOS /var
+# is one).
+T=$(mktemp -d) || exit 1
+T=$(cd "$T" && pwd -P) || exit 1
+# owl reads the nearest .owl/config above where it runs, so one above the
+# temporary folder (a TMPDIR under a home that is itself bound) would give
+# every check an agent it did not ask for.
+d=$T; while [ "$d" != / ]; do
+  d=$(dirname "$d")
+  [ -e "$d/.owl/config" ] && { echo "tests/run.sh: $d/.owl/config is above the temporary folder $T; set TMPDIR to a folder with none above it" >&2; rmdir "$T"; exit 1; }
+done
 export OWL_ROOT=$T/root
 cd "$T" || exit 1
 sessions=
@@ -23,9 +33,10 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails
 # Under a root, mail and state sit side by side.
 M=$OWL_ROOT/mail; S=$OWL_ROOT/state
 owl agent add lead; owl agent add w1
+check "mail and state are their owner's alone" '[ "$(stat -c %a "$M" "$S" | tr "\n" " ")" = "700 700 " ]'
 send() { local from=$1 to=$2 kind=$3; shift 3; owl --as "$from" send "$to" "$kind" --no-wake "$@"; }
 inbox() { local a=$1; shift; owl --as "$a" inbox --full "$@"; }
-files() { ls "$OWL_ROOT/mail/$1/new" "$OWL_ROOT/mail/$1/cur" 2>/dev/null | grep -c -- -; }
+files() { find "$OWL_ROOT/mail/$1/new" "$OWL_ROOT/mail/$1/cur" -type f 2>/dev/null | wc -l; }
 unread() { owl status "$1" | grep -q ": unread$"; }
 A() { owl agent "$@"; }
 # Capture first: under pipefail, timeout's 124 would fail any pipeline.
@@ -574,6 +585,7 @@ touch "$T/ctl/untrusted"
 out=$(lane w20 "$W" t20 brief.md 2>&1); rc=$?
 check "untrusted: start fails and names the repository root, --trust and the config lines" '[ $rc -eq 1 ] && grep -q "trust $W" <<<"$out" && grep -q -- "--trust" <<<"$out" && grep -qF "[projects.\"$W\"]" <<<"$out"'
 check "the failed start left no hello and no session" '[ "$(files w20)" -eq 0 ] && ! tmux has-session -t "=w20" 2>/dev/null'
+check "nor a hook in the repository, which Codex would not run" '! grep -q "lane hook" "$W/.codex/hooks.json" && [ "$(grep -c "\"true\"" "$W/.codex/hooks.json")" -eq 2 ]'
 check "and the watchdog will leave that agent alone" '[ "$(A get w20 state)" = stopped ]'
 lane w20 "$W" t20 brief.md >/dev/null 2>&1
 check "a second failed start leaves none either, and the dialog still stands" '[ "$(files w20)" -eq 0 ] && [ -e "$T/ctl/untrusted" ]'
