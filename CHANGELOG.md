@@ -4,6 +4,9 @@
 - The mail and state folders are made for their owner alone (mode 0700).
   A store an older owl made keeps its mode:
   `chmod 700 ~/.local/share/owlpost ~/.local/state/owlpost`.
+- The lanes run on macOS: the watchdog is started without `setsid`
+  where there is none, and looked up without `/proc`. `lane start` says
+  so when it cannot start one.
 - A Stop hook that Codex does not load (the repository is not trusted)
   is taken out of `.codex/hooks.json` again, not left behind.
 - `Cargo.toml` names the Rust a build needs (1.89).

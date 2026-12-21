@@ -23,8 +23,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use super::codex;
@@ -61,6 +62,52 @@ fn lock_file(store: &Store) -> std::io::Result<File> {
         .create(true)
         .append(true)
         .open(store.state.join("super.lock"))
+}
+
+/// Start the supervisor of this root so that it outlives the command that
+/// asked for it, and the shell tool that ran that command: such a tool
+/// ends what it started by its process group. `setsid` gives the
+/// supervisor a session of its own. Where there is no `setsid` (macOS has
+/// none) it gets a process group of its own, which the standard library
+/// can give. One that is not needed finds the lock held and ends at once.
+pub fn launch(store: &Store) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    // The same state as ours: the root when there is one, else it finds
+    // the XDG directories from the environment it inherits.
+    let root = store.root.as_ref().map(|r| r.as_os_str());
+    let command = |program: &std::ffi::OsStr, first: &[&std::ffi::OsStr]| {
+        let mut command = Command::new(program);
+        command.args(first);
+        if let Some(root) = root {
+            command.arg("--root").arg(root);
+        }
+        command
+            .args(["lane", "super"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    };
+    // A setsid that is missing, or that knows no -f, has started nothing.
+    if command("setsid".as_ref(), &["-f".as_ref(), exe.as_os_str()])
+        .status()
+        .is_ok_and(|done| done.success())
+    {
+        return Ok(());
+    }
+    command(exe.as_os_str(), &[])
+        .process_group(0)
+        .spawn()
+        .map(drop)
+}
+
+/// The process id of the supervisor that runs for this root, if one does.
+pub fn running(store: &Store) -> Option<String> {
+    let pid = fs::read_to_string(store.state.join("super.pid")).ok()?;
+    let pid = pid.trim();
+    // Only digits reach `kill`: a negative number would name a group.
+    (!pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) && util::ok("kill", &["-0", pid]))
+        .then(|| pid.to_string())
 }
 
 pub fn run(store: &Store) -> Result<()> {

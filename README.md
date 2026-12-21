@@ -215,14 +215,15 @@ owl trusts everything that runs as you, and nothing else.
   CLI in real tmux sessions.
 
 ## Requirements
-- Unix, and only Linux is tested. The lanes need Linux as they are: their
-  watchdog is started with `setsid` (util-linux) and looked up under
-  `/proc`.
+- Linux or macOS. Both run the checks on every push, with a stand-in for
+  the agent CLIs; daily use so far is on Linux.
 - git; tmux for lanes that owl starts itself; Codex CLI and/or Claude
-  Code; `notify-send` optional.
+  Code; `notify-send` optional (Linux).
 - The Codex side of the lanes leans on how the Codex CLI itself behaves:
   its input box and dialogs, `codex queue`, its rollout files, its Stop
   hooks and its app server. It was last measured against Codex 0.177; a
   Codex that changes these needs a newer owl.
+- `tests/run.sh` is written for GNU tools. On macOS:
+  `brew install coreutils tmux`, with coreutils' `gnubin` first in `PATH`.
 
 Changes are in [CHANGELOG.md](CHANGELOG.md).

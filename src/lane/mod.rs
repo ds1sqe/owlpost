@@ -187,11 +187,9 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
                     out!("agent   {lane}: {unread} unread, {listens}listening");
                 }
             }
-            let pid = fs::read_to_string(ctx.store.state.join("super.pid")).unwrap_or_default();
-            if !pid.trim().is_empty() && Path::new("/proc").join(pid.trim()).exists() {
-                out!("super   running (pid {})", pid.trim());
-            } else {
-                out!("super   not running (a lane start launches it)");
+            match sup::running(&ctx.store) {
+                Some(pid) => out!("super   running (pid {pid})"),
+                None => out!("super   not running (a lane start launches it)"),
             }
         }
         // A Codex session that is an agent but no lane: record how to reach

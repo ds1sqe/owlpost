@@ -5,10 +5,9 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use super::error::{Error, Result};
-use super::{codex, hook};
+use super::{codex, hook, sup};
 use super::{tmux, wake};
 use crate::cli::{git_exclude, repo_root};
 use crate::store::{self, Kind, Outgoing, Store};
@@ -276,19 +275,13 @@ fn bring_up(
     fs::write(wt.join(".owl/first-prompt"), prompt)?;
 
     // One supervisor per root; its lock turns repeat launches into no-ops.
+    if let Err(e) = sup::launch(store) {
+        eprintln!(
+            "warning: no watchdog for this lane: it could not be started ({e}). Run `owl lane super` \
+             yourself, in a terminal that stays open"
+        );
+    }
     let exe = env::current_exe()?;
-    // The same state as ours: the root when there is one, else it finds
-    // the XDG directories from the environment it inherits.
-    let root_args: Vec<&str> = root.iter().flat_map(|r| ["--root", r.as_ref()]).collect();
-    let _ = Command::new("setsid")
-        .arg("-f")
-        .arg(&exe)
-        .args(root_args)
-        .args(["lane", "super"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
 
     // A Codex worker listens through its Stop hook, which must be in place
     // and trusted before Codex reads its hooks at start. Without it the
