@@ -93,7 +93,7 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
         if store::check_name("agent", name).is_err()
             || !(name == POSTMASTER || store.registered(name) || store.has_inbox(name))
         {
-            return Err(match help::nearest(name, &[]) {
+            return Err(match help::nearest(name, &[ADDON, VIEW]) {
                 Some(near) => {
                     Error::Syntax(format!("unknown command: {name} (did you mean `{near}`?)"))
                 }
@@ -170,7 +170,13 @@ const TOPICS: [&str; 7] = [
 ];
 
 fn unknown(what: &str, name: &str) -> Error {
-    let topics: &[&str] = if what == "command" { &[] } else { &TOPICS };
+    // The add-ons' words are commands as well, though their pages are
+    // their own.
+    let topics: &[&str] = if what == "command" {
+        &[ADDON, VIEW]
+    } else {
+        &TOPICS
+    };
     Error::Syntax(match help::nearest(name, topics) {
         Some(near) => format!("unknown {what}: {name} (did you mean `{near}`?)"),
         None => format!("unknown {what}: {name} (see: owl help)"),

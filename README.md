@@ -82,6 +82,10 @@ An agent does the same. It loads the skill below, or reads `owl help`.
 cargo install owlpost                         # owl, with the lanes and the viewer
 cargo install owlpost --no-default-features   # only the mail: no dependency at all
 ```
+Until 0.4.0 is on crates.io that installs 0.3.3, which has neither the
+viewer nor the lanes on macOS. The newest is in the repository:
+`cargo install --git https://github.com/ds1sqe/owlpost`
+
 From a checkout: `cargo install --path .` Building needs Rust 1.89 or
 newer.
 
@@ -139,15 +143,17 @@ terminal as chat rooms and keeps them up to date:
 
 - A room is a repository and a topic. The topic is the task a message is
   about; mail about none is the repository's `general` room. An agent's
-  repository is the one its folder is in, else its lead's.
+  repository is the one its folder is in, else its lead's, else the one
+  most of the agents it leads are in. A message is in its sender's, or
+  in that of whom it was sent to when the sender's is not known for sure.
 - A post says when it was sent, who wrote to whom, what kind it is and
   whether it was read (`✓`, or `●` for not yet), then what it answers
   and its text.
 - Beside the open room are the people in it: who listens now, who has
-  mail unread and when each last listened. Below it runs the newest mail
-  of every room.
+  mail unread and when each last listened. Below it runs the newest
+  mail, whatever its room.
 
-![The room of a task: its posts, the people in it, and the latest mail of every room](docs/view.png)
+![The room of a task: its posts, the people in it, and the newest mail of all rooms](docs/view.png)
 
 A click on a room opens it, and the wheel scrolls; the keys do the same
 (`owl help view`). It only reads: no message is marked read and nobody is

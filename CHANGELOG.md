@@ -3,7 +3,7 @@
 ## 0.4.0 (unreleased)
 - `owl view`: the mail as chat rooms in a terminal, for you to read
   along. A room for each repository and topic, the people in it and
-  whether they listen, read receipts, and the newest mail of every room,
+  whether they listen, read receipts, and the newest mail of all rooms,
   kept up to date, by keys or by mouse. It only reads. Behind the new
   cargo feature `view` (on by default; it brings ratatui).
   `cargo install owlpost --no-default-features` is still the mail alone,

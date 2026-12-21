@@ -1,13 +1,16 @@
 //! Painting the rooms: a header, the rooms and the people of the open one
-//! on the left, its posts over the latest of every room on the right, and
-//! a row of keys.
+//! on the left, its posts over the newest mail of all rooms on the right,
+//! and a row of keys.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Row, Span};
 use ratatui::widgets::{Block, Paragraph};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+use std::collections::HashMap;
 
 use super::rooms::{Post, Room};
 use crate::util;
@@ -25,7 +28,9 @@ pub struct Person {
     pub seen: Option<u64>,
     /// Mail in its mailbox that it has not read, from any room.
     pub unread: usize,
-    /// `stopped` or `failed` for a lane that is gone; empty otherwise.
+    /// Why it will not listen: `stopped` or `failed` for a lane that is
+    /// gone, `unknown` for a name the store has no agent for. Empty
+    /// otherwise.
     pub gone: String,
 }
 
@@ -58,7 +63,7 @@ pub struct Drawn {
     /// Where the list of rooms is on the screen, and the room each of its
     /// rows stands for (`None`: the name of a repository).
     rooms: (Rect, Vec<Option<usize>>),
-    /// The same for the newest mail of every room.
+    /// The same for the newest mail of all rooms.
     latest: (Rect, Vec<Option<usize>>),
 }
 
@@ -112,9 +117,10 @@ fn kind_style(kind: &str) -> Style {
     }
 }
 
-/// `2026-12-21T14:02:11` in local time.
+/// `2026-12-21T14:02:11` in local time. A file may claim any time; past
+/// the year 9999 the date would no longer be as wide as it is taken for.
 fn local(at: u64, zone: i64) -> String {
-    util::iso(at.saturating_add_signed(zone))
+    util::iso(at.saturating_add_signed(zone).min(253_402_300_799))
 }
 
 fn clock(at: u64, zone: i64) -> String {
@@ -125,22 +131,68 @@ fn day(at: u64, zone: i64) -> String {
     local(at, zone)[..10].to_string()
 }
 
-/// `text` cut to at most `cells` cells of the terminal.
-pub fn cut(text: &str, cells: usize) -> String {
+/// How long ago, in at most four cells.
+fn ago(secs: u64) -> String {
+    match secs / 86_400 {
+        days @ 1000.. => format!("{}y", (days / 365).min(999)),
+        _ => util::age(secs),
+    }
+}
+
+/// What the terminal draws of `text`, piece by piece, and the cells each
+/// piece takes. ratatui draws a letter and its marks as one, and leaves
+/// control characters out; rows are measured the same way here, or they
+/// would end past the edge.
+fn pieces(text: &str) -> impl DoubleEndedIterator<Item = (&str, usize)> {
+    text.graphemes(true)
+        .filter(|piece| !piece.contains(char::is_control))
+        .map(|piece| (piece, piece.width()))
+}
+
+fn cells(text: &str) -> usize {
+    pieces(text).map(|(_, wide)| wide).sum()
+}
+
+/// The start of `text`, in at most `room` cells.
+pub fn cut(text: &str, room: usize) -> String {
     let mut used = 0;
-    text.chars()
-        .take_while(|c| {
-            used += c.width().unwrap_or(0);
-            used <= cells
+    pieces(text)
+        .take_while(|(_, wide)| {
+            used += wide;
+            used <= room
         })
+        .map(|(piece, _)| piece)
         .collect()
 }
 
-/// `text` cut or padded to exactly `cells` cells.
-fn fit(text: &str, cells: usize) -> String {
-    let cut = cut(text, cells);
-    let pad = cells.saturating_sub(cut.width());
+/// `text` cut or padded to exactly `room` cells.
+fn fit(text: &str, room: usize) -> String {
+    let cut = cut(text, room);
+    let pad = room.saturating_sub(cells(&cut));
     cut + &" ".repeat(pad)
+}
+
+/// A name in at most `room` cells. One too long loses its start, not its
+/// end: the names of one repository begin alike.
+fn tail(name: &str, room: usize) -> String {
+    if cells(name) <= room {
+        return pieces(name).map(|(piece, _)| piece).collect();
+    }
+    // One cell is the mark of what is left out.
+    let mut used = 1;
+    let mut kept: Vec<&str> = pieces(name)
+        .rev()
+        .take_while(|(_, wide)| {
+            used += wide;
+            used <= room
+        })
+        .map(|(piece, _)| piece)
+        .collect();
+    kept.reverse();
+    match room {
+        0 => String::new(),
+        _ => format!("…{}", kept.concat()),
+    }
 }
 
 /// One line of a message as rows at most `width` cells wide. Words stay
@@ -153,15 +205,16 @@ pub fn wrap(line: &str, width: usize) -> Vec<String> {
         .take_while(|c| *c == ' ')
         .take(width / 2)
         .collect();
-    let mut used = lead.width();
+    let mut used = lead.len();
     let mut rows = vec![lead];
     let mut fresh = true;
     for word in line.split_whitespace() {
-        if !fresh && used + 1 + word.width() <= width {
+        let wide = cells(word);
+        if !fresh && used + 1 + wide <= width {
             let row = rows.last_mut().expect("there is always a row");
             row.push(' ');
             row.push_str(word);
-            used += 1 + word.width();
+            used += 1 + wide;
             continue;
         }
         if !fresh {
@@ -170,14 +223,15 @@ pub fn wrap(line: &str, width: usize) -> Vec<String> {
         }
         fresh = false;
         // A word wider than a row is cut where the row ends.
-        for c in word.chars() {
-            let cells = c.width().unwrap_or(0);
-            if used > 0 && used + cells > width {
+        for (piece, wide) in pieces(word) {
+            if used > 0 && used + wide > width {
                 rows.push(String::new());
                 used = 0;
             }
-            rows.last_mut().expect("there is always a row").push(c);
-            used += cells;
+            rows.last_mut()
+                .expect("there is always a row")
+                .push_str(piece);
+            used += wide;
         }
     }
     rows
@@ -197,8 +251,12 @@ fn receipt(post: &Post) -> Span<'static> {
     }
 }
 
-/// The sender and the address of a post, each in its color.
-fn parties(post: &Post) -> Vec<Span<'static>> {
+/// The sender and the address of a post, each in its color, in at most
+/// `room` cells: each has half, and what one leaves the other may take.
+fn parties(post: &Post, room: usize) -> Vec<Span<'static>> {
+    let room = room.saturating_sub(3);
+    let from_room = (room / 2).max(room.saturating_sub(cells(&post.to)));
+    let to_room = room.saturating_sub(cells(&post.from).min(from_room));
     // A broadcast's address is nobody's name.
     let to_style = if post.to == "all" || post.to.contains('*') {
         bold()
@@ -206,28 +264,34 @@ fn parties(post: &Post) -> Vec<Span<'static>> {
         Style::new().fg(hue(&post.to))
     };
     vec![
-        Span::styled(post.from.clone(), bold().fg(hue(&post.from))),
+        Span::styled(tail(&post.from, from_room), bold().fg(hue(&post.from))),
         Span::styled(" → ", dim()),
-        Span::styled(post.to.clone(), to_style),
+        Span::styled(tail(&post.to, to_room), to_style),
     ]
 }
 
 /// A post as the rows of a conversation: when, who to whom, what kind
-/// and whether it was read; what it answers; its text.
-pub fn post_rows(post: &Post, posts: &[Post], width: usize, zone: i64) -> Vec<Row<'static>> {
+/// and whether it was read; what it answers (`asked`, when that message
+/// is still there); its text.
+pub fn post_rows(post: &Post, asked: Option<&Post>, width: usize, zone: i64) -> Vec<Row<'static>> {
     let margin = || Span::raw(" ".repeat(INDENT));
     let inside = width.saturating_sub(INDENT);
+    // The kind and the mark are what the row is read for: a narrow
+    // terminal shortens the names, not them.
+    let kind = cut(&post.kind, 12);
+    let receipt = receipt(post);
+    let names = inside.saturating_sub(2 + cells(&kind) + cells(&receipt.content));
     let mut first = vec![Span::styled(format!("{} ", clock(post.at, zone)), dim())];
-    first.extend(parties(post));
+    first.extend(parties(post, names));
     first.push(Span::raw("  "));
-    first.push(Span::styled(post.kind.clone(), kind_style(&post.kind)));
-    first.push(receipt(post));
+    first.push(Span::styled(kind, kind_style(&post.kind)));
+    first.push(receipt);
     let mut rows = vec![Row::from(first)];
     if !post.re.is_empty() {
         let quote = Style::new()
             .fg(Color::DarkGray)
             .add_modifier(Modifier::ITALIC);
-        let asked = match posts.iter().find(|p| p.id == post.re) {
+        let asked = match asked {
             Some(asked) => format!("↳ {}: {}", asked.from, asked.headline()),
             // The answered message is gone; its id is what is left.
             None => format!("↳ {}", post.re.get(..8).unwrap_or(&post.re)),
@@ -250,7 +314,9 @@ pub fn post_rows(post: &Post, posts: &[Post], width: usize, zone: i64) -> Vec<Ro
     rows
 }
 
-fn header_row(scene: &Scene) -> Row<'static> {
+/// The header in `width` cells: where the mail is gives way first, so
+/// the counts and the clock stay.
+fn header_row(scene: &Scene, width: usize) -> Row<'static> {
     let unread: usize = scene.rooms.iter().map(|room| room.unread).sum();
     let mut spans = vec![Span::styled(
         " owlpost ",
@@ -259,16 +325,18 @@ fn header_row(scene: &Scene) -> Row<'static> {
     if let Some(room) = scene.rooms.get(scene.open) {
         spans.push(Span::styled(format!("  {}  ", room_name(room)), bold()));
     }
-    spans.push(Span::styled(
-        format!(
-            " {} agents  {} messages  {unread} unread   {}   live {}",
-            scene.agents,
-            scene.posts.len(),
-            scene.store,
-            &local(scene.now, scene.zone)[11..19],
-        ),
-        dim(),
-    ));
+    let counts = format!(
+        " {} agents  {} messages  {unread} unread",
+        scene.agents,
+        scene.posts.len(),
+    );
+    let store = format!("   {}", scene.store);
+    let live = format!("   live {}", &local(scene.now, scene.zone)[11..19]);
+    let used: usize = spans.iter().map(|span| cells(&span.content)).sum();
+    let store = Some(store)
+        .filter(|store| used + cells(&counts) + cells(store) + cells(&live) <= width)
+        .unwrap_or_default();
+    spans.push(Span::styled(format!("{counts}{store}{live}"), dim()));
     Row::from(spans)
 }
 
@@ -301,9 +369,10 @@ fn room_rows(scene: &Scene, width: usize) -> (Vec<Row<'static>>, Vec<Option<usiz
         }
         let unread = match room.unread {
             0 => "     ".to_string(),
-            n => fit(&format!(" ●{n}"), 5),
+            n @ 1..1000 => fit(&format!(" ●{n}"), 5),
+            n => fit(&format!(" ●{}k", (n / 1000).min(99)), 5),
         };
-        let age = util::age(scene.now.saturating_sub(room.last));
+        let age = ago(scene.now.saturating_sub(room.last));
         let topic = fit(room.title(), width.saturating_sub(2 + 4 + 5));
         stands_for.push(Some(index));
         // The open room is one bar, in whatever colors the terminal has.
@@ -321,7 +390,9 @@ fn room_rows(scene: &Scene, width: usize) -> (Vec<Row<'static>>, Vec<Option<usiz
     (rows, stands_for, open_row)
 }
 
-fn people_rows(scene: &Scene, width: usize) -> Vec<Row<'static>> {
+/// The people of the open room in `height` rows; when there are more,
+/// the last row says how many.
+fn people_rows(scene: &Scene, width: usize, height: usize) -> Vec<Row<'static>> {
     let name_cells = width.saturating_sub(2 + 7 + 8);
     let mut rows = vec![Row::from(Span::styled(
         format!("  {}{:>7}{:>8}", fit("", name_cells), "unread", "seen"),
@@ -340,20 +411,27 @@ fn people_rows(scene: &Scene, width: usize) -> Vec<Row<'static>> {
         let seen = match (person.listening, person.gone.as_str(), person.seen) {
             (true, _, _) => "now".to_string(),
             (_, gone, _) if !gone.is_empty() => gone.to_string(),
-            (_, _, Some(at)) => util::age(scene.now.saturating_sub(at)),
+            (_, _, Some(at)) => ago(scene.now.saturating_sub(at)),
             (_, _, None) => "never".to_string(),
         };
+        let name = fit(&tail(&person.name, name_cells), name_cells);
         rows.push(Row::from(vec![
             mark,
-            Span::styled(fit(&person.name, name_cells), bold().fg(hue(&person.name))),
+            Span::styled(name, bold().fg(hue(&person.name))),
             unread,
             Span::styled(format!("{seen:>8}"), dim()),
         ]));
     }
+    if rows.len() > height && height >= 2 {
+        let more = rows.len() - (height - 1);
+        rows.truncate(height - 1);
+        rows.push(Row::from(Span::styled(format!("  and {more} more"), dim())));
+    }
     rows
 }
 
-/// The newest posts of every room, one row each, and the room of each.
+/// The newest posts of all rooms, one row each, and the room of each.
+/// Who it was sent to is left to the room: the row is for what was said.
 fn latest_rows(
     scene: &Scene,
     width: usize,
@@ -375,27 +453,38 @@ fn latest_rows(
         .zip(&room_of[from..])
         .map(|(post, room)| {
             let room = scene.rooms.get(*room).map(room_name).unwrap_or_default();
-            let mut spans = vec![
-                Span::styled(format!("{} ", clock(post.at, scene.zone)), dim()),
-                Span::styled(format!("{room}  "), Style::new().fg(Color::Cyan)),
-            ];
-            spans.extend(parties(post));
-            spans.push(Span::raw("  "));
-            spans.push(Span::styled(post.kind.clone(), kind_style(&post.kind)));
-            let used: usize = spans.iter().map(Span::width).sum();
+            // A narrow row shortens the names before it loses the text.
+            let room = tail(&room, (width / 3).max(10));
+            let from = tail(&post.from, (width / 4).max(10));
+            let kind = cut(&post.kind, 12);
+            let used = INDENT + cells(&room) + 2 + cells(&from) + 2 + cells(&kind);
             let rest = cut(
                 &format!(": {}", post.headline()),
                 width.saturating_sub(used),
             );
-            spans.push(Span::raw(rest));
-            Row::from(spans)
+            Row::from(vec![
+                Span::styled(format!("{} ", clock(post.at, scene.zone)), dim()),
+                Span::styled(format!("{room}  "), Style::new().fg(Color::Cyan)),
+                Span::styled(format!("{from}  "), bold().fg(hue(&post.from))),
+                Span::styled(kind, kind_style(&post.kind)),
+                Span::raw(rest),
+            ])
         })
         .collect();
     (rows, stands_for)
 }
 
 /// The posts of the open room as rows, with a rule where a day begins.
+// ponytail: every post of the room is wrapped anew for each frame, so a
+// frame costs as much as the room is long: a quarter of a second for
+// 20,000 posts, one frame a second when nothing is pressed. Keep the rows
+// between frames when rooms of that size have to scroll smoothly.
 fn open_rows(scene: &Scene, room: &Room, width: usize) -> Vec<Row<'static>> {
+    let by_id: HashMap<&str, &Post> = scene
+        .posts
+        .iter()
+        .map(|post| (post.id.as_str(), post))
+        .collect();
     let mut rows = Vec::new();
     let mut shown: Option<String> = None;
     for post in room
@@ -408,7 +497,8 @@ fn open_rows(scene: &Scene, room: &Room, width: usize) -> Vec<Row<'static>> {
             rows.push(Row::from(Span::styled(format!("── {date} ──"), dim())));
             shown = Some(date);
         }
-        rows.extend(post_rows(post, scene.posts, width, scene.zone));
+        let asked = by_id.get(post.re.as_str()).copied();
+        rows.extend(post_rows(post, asked, width, scene.zone));
     }
     rows
 }
@@ -420,15 +510,19 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    frame.render_widget(Paragraph::new(header_row(scene)), header);
+    frame.render_widget(
+        Paragraph::new(header_row(scene, header.width as usize)),
+        header,
+    );
+    // No wider than the 80 columns a terminal starts with.
     frame.render_widget(
         Paragraph::new(
-            "q quit  ↑/↓ or click room  tab repository  PgUp/PgDn or wheel scroll  Home/End first/latest",
+            "q quit  ↑↓/click room  tab repo  PgUp/PgDn/wheel scroll  Home/End first/last",
         )
         .style(dim()),
         keys,
     );
-    let side = (body.width / 3).clamp(24, 40).min(body.width);
+    let side = (body.width / 3).clamp(28, 40).min(body.width);
     let [left, right] =
         Layout::horizontal([Constraint::Length(side), Constraint::Min(0)]).areas(body);
     let people = (scene.people.len() as u16 + 3).min(left.height / 2);
@@ -463,7 +557,8 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
     };
     pane(frame, rooms, format!(" Rooms {} ", scene.rooms.len()), rows);
 
-    let rows = people_rows(scene, inner(people).width as usize);
+    let space = inner(people);
+    let rows = people_rows(scene, space.width as usize, space.height as usize);
     pane(frame, people, " People ".to_string(), rows);
 
     let space = inner(latest);
@@ -501,14 +596,15 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
     use super::*;
-    use crate::view::rooms::{self, tests::post};
+    use crate::view::rooms::{
+        self, Places,
+        tests::{agent, post},
+    };
 
     /// The screen as lines of text.
     fn text(buffer: &Buffer) -> Vec<String> {
@@ -531,7 +627,7 @@ mod tests {
     }
 
     /// A lead and two workers in one repository, as the README shows them.
-    fn talk() -> (Vec<Post>, HashMap<String, String>, Vec<Person>) {
+    fn talk() -> (Vec<Post>, Places, Vec<Person>) {
         let t0 = 1_797_840_000; // 2026-12-21T08:00:00Z
         let said =
             |at: u64, from: &str, to: &str, task: &str, kind: &str, re: usize, text: &[&str]| {
@@ -678,9 +774,7 @@ mod tests {
         posts[9].copies = vec![(auth.into(), Some(t0 + 1700)), (port.into(), None)];
         posts[11].copies = vec![(auth.into(), None)];
         posts[11].refs = "file:migrations/0007_device.sql".into();
-        let repo_of = [lead, auth, port]
-            .map(|agent| (agent.to_string(), "atlas".to_string()))
-            .into();
+        let places = Places::of(&[lead, auth, port].map(|name| agent(name, "", Some("atlas"))));
         let person = |name: &str, listening, seen, unread, gone: &str| Person {
             name: name.into(),
             listening,
@@ -692,7 +786,7 @@ mod tests {
             person(lead, true, Some(t0 + 2500), 0, ""),
             person(auth, false, Some(t0 + 2380), 1, ""),
         ];
-        (posts, repo_of, people)
+        (posts, places, people)
     }
 
     fn scene<'a>(
@@ -716,8 +810,8 @@ mod tests {
 
     #[test]
     fn a_room_reads_as_a_conversation() {
-        let (posts, repo_of, people) = talk();
-        let rooms = rooms::rooms(&posts, &repo_of);
+        let (posts, places, people) = talk();
+        let rooms = rooms::rooms(&posts, &places);
         let open = rooms.iter().position(|room| room.topic == "login").unwrap();
         let (buffer, drawn) = paint(&scene(&posts, &rooms, &people, open), 120, 60);
         let screen = text(&buffer).join("\n");
@@ -742,8 +836,9 @@ mod tests {
             "refs file:migrations/0007_device.sql",
             "    limit = Limit::per_minute(5)",
             "── 2026-12-21 ──",
-            // Every room's newest, below.
-            "atlas # general  atlas-master → atlas-*  rebase: master moved",
+            // The newest mail of all rooms, below.
+            "atlas # general  atlas-master  rebase: master moved",
+            "q quit  ↑↓/click room",
         ] {
             assert!(screen.contains(part), "no {part:?} in:\n{screen}");
         }
@@ -771,8 +866,8 @@ mod tests {
 
     #[test]
     fn a_long_room_scrolls_and_a_small_terminal_holds() {
-        let (posts, repo_of, people) = talk();
-        let rooms = rooms::rooms(&posts, &repo_of);
+        let (posts, places, people) = talk();
+        let rooms = rooms::rooms(&posts, &places);
         let open = rooms.iter().position(|room| room.topic == "login").unwrap();
         let mut scene = scene(&posts, &rooms, &people, open);
         let (buffer, drawn) = paint(&scene, 80, 16);
@@ -804,6 +899,78 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_terminal_shortens_names_not_what_a_row_is_read_for() {
+        let (mut posts, _, _) = talk();
+        // An agent is named after its repository, worktree and task.
+        let long = |name: &str| name.replace("atlas-", "atlas-feat-view-");
+        let places = Places::of(
+            &["atlas-master", "atlas-auth-login", "atlas-api-port"]
+                .map(|name| agent(&long(name), "", Some("atlas"))),
+        );
+        for post in &mut posts {
+            for name in [&mut post.from, &mut post.to] {
+                *name = long(name);
+            }
+            for (mailbox, _) in &mut post.copies {
+                *mailbox = long(mailbox);
+            }
+        }
+        let rooms = rooms::rooms(&posts, &places);
+        let open = rooms.iter().position(|room| room.topic == "login").unwrap();
+        let person = |name: &str| Person {
+            name: name.into(),
+            listening: false,
+            seen: None,
+            unread: 0,
+            gone: String::new(),
+        };
+        let people: Vec<Person> = (1..=9)
+            .map(|n| person(&format!("atlas-feat-view-worker-{n}")))
+            .collect();
+        let (buffer, _) = paint(&scene(&posts, &rooms, &people, open), 80, 24);
+        let screen = text(&buffer).join("\n");
+        for part in [
+            // The header keeps its clock and the keys their last word.
+            "live 17:41:40",
+            "Home/End first/last",
+            // A post keeps its kind and its mark; the names lose their start.
+            "17:40 …iew-auth-login → …at-view-master  blocked ✓│",
+            "17:41 …feat-view-master → …-view-auth-login  fix ●│",
+            // The people are told apart by the end of their names, and
+            // those the pane has no row for are counted.
+            "○ …worker-1",
+            "○ …worker-2",
+            "○ …worker-7",
+            "and 2 more",
+            // The latest mail still has some of what was said.
+            "17:41 atlas # login  …view-master  fix: Add the",
+        ] {
+            assert!(screen.contains(part), "no {part:?} in:\n{screen}");
+        }
+        assert!(!screen.contains("worker-8"), "{screen}");
+        assert_eq!(
+            (tail("atlas-master", 8), tail("abc", 0)),
+            ("…-master".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn odd_times_and_counts_keep_their_columns() {
+        // A file may claim to be from any year.
+        assert_eq!(day(u64::MAX, 0), "9999-12-31");
+        assert_eq!(clock(u64::MAX, 9 * 3600), "23:59");
+        assert_eq!(
+            (ago(86_400 * 999), ago(86_400 * 20_808)),
+            ("999d".to_string(), "57y".to_string())
+        );
+        let (posts, places, people) = talk();
+        let mut rooms = rooms::rooms(&posts, &places);
+        rooms[1].unread = 123_456;
+        let screen = text(&paint(&scene(&posts, &rooms, &people, 0), 120, 40).0).join("\n");
+        assert!(screen.contains(" ●99k│"), "{screen}");
+    }
+
+    #[test]
     fn text_wraps_by_what_the_terminal_draws() {
         assert_eq!(wrap("one two three", 7), ["one two", "three"]);
         assert_eq!(wrap("    let x = 1;", 40), ["    let x = 1;"]);
@@ -815,6 +982,11 @@ mod tests {
             (cut("가나다", 5), fit("ab", 4)),
             ("가나".to_string(), "ab  ".to_string())
         );
+        // A sign with the mark that makes a picture of it takes two cells,
+        // though neither of its two characters does.
+        assert_eq!(wrap("⚠️⚠️ ab", 5), ["⚠️⚠️", "ab"]);
+        // A control character is not drawn, so it takes no cell.
+        assert_eq!(fit("a\u{1b}b", 4), "ab  ");
     }
 
     /// The color of a cell as a browser names it.
@@ -989,12 +1161,12 @@ mod tests {
     #[test]
     #[ignore = "writes target/pictures/*.svg"]
     fn the_pictures_in_the_readme() {
-        let (_, repo_of, _) = talk();
+        let (_, places, _) = talk();
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/pictures");
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
         for (number, (posts, topic, now)) in story().into_iter().enumerate() {
-            let rooms = rooms::rooms(&posts, &repo_of);
+            let rooms = rooms::rooms(&posts, &places);
             let open = rooms
                 .iter()
                 .position(|room| room.topic == topic)

@@ -17,7 +17,7 @@ done
 last=$(ls "$out"/frame-*.svg | tail -1)
 # The still is the last screen, twice as fine.
 rsvg-convert --width 2000 "$last" -o docs/view.png
-# 0.9 s a step; the last screen stays for 5 s.
+# 0.9 s a step; the last screen stays for 5 s more.
 magick -delay 90 "$out"/frame-*.png -delay 500 "${last%.svg}.png" \
     -loop 0 -layers Optimize docs/view.gif
 ls -l docs/view.png docs/view.gif

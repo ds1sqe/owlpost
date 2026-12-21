@@ -121,10 +121,16 @@ fn posts<'a>(letters: impl Iterator<Item = &'a Letter>) -> Vec<Post> {
             copies: vec![copy],
         });
     }
+    // By mailbox, not by file: a copy that is read has a new file name,
+    // and who a post lies with must not change order for that.
+    for post in &mut posts {
+        post.copies.sort();
+    }
     posts
 }
 
 /// What a record says of an agent that places it in a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
     pub name: String,
     /// Empty when it has none.
@@ -134,40 +140,79 @@ pub struct Agent {
     pub own: Option<String>,
 }
 
-/// Each agent's repository: its own folder's, else its lead's, else the
-/// one most of the agents it leads have. A lead often sits outside the
-/// repository its workers are in, and a stopped worker's worktree is
-/// often gone; between them they still name it. An agent that nothing
-/// places is left out.
-pub fn repos(agents: &[Agent]) -> HashMap<String, String> {
-    let mut known: HashMap<String, String> = agents
-        .iter()
-        .filter_map(|a| Some((a.name.clone(), a.own.clone()?)))
-        .collect();
+/// The repository of each agent.
+#[derive(Default)]
+pub struct Places {
+    /// As its own folder says, else its lead's: a stopped worker's
+    /// worktree is often gone.
+    sure: HashMap<String, String>,
+    /// Those, and for the agents they leave out the one most of the
+    /// agents they lead have: a lead often sits outside the repository
+    /// its workers are in. An agent that nothing places is in neither.
+    any: HashMap<String, String>,
+}
+
+/// Agents with no place take their lead's, as far down as leads go.
+fn follow(agents: &[Agent], placed: &mut HashMap<String, String>) {
     loop {
-        let mut found = Vec::new();
-        for agent in agents.iter().filter(|a| !known.contains_key(&a.name)) {
-            if let Some(repo) = known.get(&agent.lead) {
-                found.push((agent.name.clone(), repo.clone()));
-                continue;
-            }
-            let mut led: BTreeMap<&str, usize> = BTreeMap::new();
-            for worker in agents.iter().filter(|w| w.lead == agent.name) {
-                if let Some(repo) = known.get(&worker.name) {
-                    *led.entry(repo).or_default() += 1;
+        let found: Vec<(String, String)> = agents
+            .iter()
+            .filter(|agent| !placed.contains_key(&agent.name))
+            .filter_map(|agent| Some((agent.name.clone(), placed.get(&agent.lead)?.clone())))
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        placed.extend(found);
+    }
+}
+
+impl Places {
+    pub fn of(agents: &[Agent]) -> Places {
+        let mut sure: HashMap<String, String> = agents
+            .iter()
+            .filter_map(|a| Some((a.name.clone(), a.own.clone()?)))
+            .collect();
+        follow(agents, &mut sure);
+        let mut any = sure.clone();
+        loop {
+            let mut found = Vec::new();
+            for agent in agents.iter().filter(|a| !any.contains_key(&a.name)) {
+                let mut led: BTreeMap<&str, usize> = BTreeMap::new();
+                for worker in agents.iter().filter(|w| w.lead == agent.name) {
+                    if let Some(repo) = any.get(&worker.name) {
+                        *led.entry(repo).or_default() += 1;
+                    }
+                }
+                // The first name wins a tie, so the answer does not change
+                // from one look to the next.
+                let most = led.values().copied().max();
+                if let Some((repo, _)) = led.iter().find(|(_, count)| Some(**count) == most) {
+                    found.push((agent.name.clone(), repo.to_string()));
                 }
             }
-            // The first name wins a tie, so the answer does not change
-            // from one look to the next.
-            let most = led.values().copied().max();
-            if let Some((repo, _)) = led.iter().find(|(_, count)| Some(**count) == most) {
-                found.push((agent.name.clone(), repo.to_string()));
+            if found.is_empty() {
+                break;
             }
+            any.extend(found);
         }
-        if found.is_empty() {
-            return known;
-        }
-        known.extend(found);
+        follow(agents, &mut any);
+        Places { sure, any }
+    }
+
+    /// The repository a post belongs to: its sender's, or that of whom it
+    /// was sent to. Who is surely in one comes first, so what a human's
+    /// own agent writes to a lead is in that lead's repository, whatever
+    /// else the human leads. Empty when nobody of the post has one.
+    fn of_post(&self, post: &Post) -> &str {
+        let ends = || {
+            let to = post.copies.iter().map(|(mailbox, _)| mailbox);
+            std::iter::once(&post.from).chain(to)
+        };
+        ends()
+            .find_map(|name| self.sure.get(name))
+            .or_else(|| ends().find_map(|name| self.any.get(name)))
+            .map_or("", String::as_str)
     }
 }
 
@@ -213,21 +258,13 @@ impl Room {
     }
 }
 
-/// The posts as rooms. A post belongs to the repository of its sender,
-/// or of its first recipient when the sender has none (a human's own
-/// agent, the watchdog). Repositories come in the order of their newest
+/// The posts as rooms. Repositories come in the order of their newest
 /// post, newest first, and so do the rooms of each.
-pub fn rooms(posts: &[Post], repo_of: &HashMap<String, String>) -> Vec<Room> {
+pub fn rooms(posts: &[Post], places: &Places) -> Vec<Room> {
     let mut rooms: Vec<Room> = Vec::new();
     let mut at: HashMap<(String, String), usize> = HashMap::new();
     for (index, post) in posts.iter().enumerate() {
-        let first = post.copies.first().map(|(mailbox, _)| mailbox);
-        let repo = repo_of
-            .get(&post.from)
-            .or_else(|| first.and_then(|mailbox| repo_of.get(mailbox)))
-            .cloned()
-            .unwrap_or_default();
-        let key = (repo, post.task.clone());
+        let key = (places.of_post(post).to_string(), post.task.clone());
         let room = *at.entry(key.clone()).or_insert_with(|| {
             rooms.push(Room {
                 repo: key.0,
@@ -279,7 +316,7 @@ pub mod tests {
         }
     }
 
-    fn agent(name: &str, lead: &str, own: Option<&str>) -> Agent {
+    pub fn agent(name: &str, lead: &str, own: Option<&str>) -> Agent {
         Agent {
             name: name.into(),
             lead: lead.into(),
@@ -289,7 +326,7 @@ pub mod tests {
 
     #[test]
     fn an_agent_is_placed_by_its_folder_its_lead_or_its_workers() {
-        let placed = repos(&[
+        let placed = Places::of(&[
             // A lead outside any repository: placed by its workers.
             agent("lead", "user", None),
             agent("w1", "lead", Some("reovim")),
@@ -300,27 +337,38 @@ pub mod tests {
             // Its own agent, in turn, by the worker.
             agent("sub", "gone", None),
             agent("user", "", None),
+            // One whose lead has a folder is surely where the lead is.
+            agent("w4", "w3", None),
         ]);
         for name in ["lead", "w1", "gone", "sub"] {
             assert_eq!(
-                placed.get(name).map(String::as_str),
+                placed.any.get(name).map(String::as_str),
                 Some("reovim"),
                 "{name}"
             );
         }
-        assert_eq!(placed["w3"], "fipe");
+        assert_eq!(
+            (&placed.any["w3"], &placed.sure["w4"]),
+            (&"fipe".to_string(), &"fipe".to_string())
+        );
         // Nothing places the human's agent: it leads `lead`, which is
-        // placed, so it is taken for one of that repository's.
-        assert_eq!(placed["user"], "reovim");
-        assert!(repos(&[agent("alone", "", None)]).is_empty());
+        // placed, so it is taken for one of that repository's. That is a
+        // guess, and so is the place of a lead outside its repository.
+        assert_eq!(placed.any["user"], "reovim");
+        for name in ["user", "lead", "gone", "sub"] {
+            assert!(!placed.sure.contains_key(name), "{name}");
+        }
+        let nowhere = Places::of(&[agent("alone", "", None), agent("self", "self", None)]);
+        assert!(nowhere.any.is_empty());
     }
 
     #[test]
     fn a_room_is_a_repository_and_a_topic() {
-        let repo_of: HashMap<String, String> =
-            [("lead", "reovim"), ("w1", "reovim"), ("f1", "fipe")]
-                .map(|(agent, repo)| (agent.to_string(), repo.to_string()))
-                .into();
+        let places = Places::of(&[
+            agent("lead", "", Some("reovim")),
+            agent("w1", "lead", None),
+            agent("f1", "", Some("fipe")),
+        ]);
         let posts = vec![
             post(10, "lead", "w1", "ux58", true),
             post(20, "w1", "lead", "ux58", false),
@@ -329,7 +377,7 @@ pub mod tests {
             post(40, "user", "lead", "", false),
             post(50, "nobody", "nowhere", "", true),
         ];
-        let rooms = rooms(&posts, &repo_of);
+        let rooms = rooms(&posts, &places);
         let shown: Vec<(&str, &str, usize, usize)> = rooms
             .iter()
             .map(|r| (r.repo.as_str(), r.title(), r.posts.len(), r.unread))
@@ -347,6 +395,39 @@ pub mod tests {
         );
         assert_eq!(rooms[2].people(&posts), ["lead", "w1"]);
         assert_eq!(rooms[2].last, 20);
+    }
+
+    #[test]
+    fn a_talk_stays_in_one_room_when_one_side_leads_two_repositories() {
+        // The human's agent sits in no repository and leads one lead in
+        // each of two; by the agents it leads it would be in `alpha`.
+        let places = Places::of(&[
+            agent("user", "", None),
+            agent("alpha-lead", "user", Some("alpha")),
+            agent("beta-lead", "user", Some("beta")),
+        ]);
+        let mut all = post(30, "user", "*-lead", "", false);
+        all.copies = vec![("alpha-lead".into(), None), ("beta-lead".into(), Some(31))];
+        let posts = vec![
+            post(10, "user", "beta-lead", "port", true),
+            post(20, "beta-lead", "user", "port", false),
+            all,
+            post(40, "user", "user", "", true),
+        ];
+        let shown: Vec<(String, usize)> = rooms(&posts, &places)
+            .iter()
+            .map(|r| (format!("{} # {}", r.repo, r.title()), r.posts.len()))
+            .collect();
+        // The question and its answer are both in beta. A broadcast is
+        // with the first of its mailboxes by name, and a note to itself
+        // where the guess puts the human.
+        assert_eq!(
+            shown,
+            [
+                ("alpha # general".to_string(), 2),
+                ("beta # port".to_string(), 2)
+            ]
+        );
     }
 
     #[test]
@@ -385,11 +466,13 @@ pub mod tests {
         assert!(mail.refresh(&store));
         let post = &mail.posts[0];
         assert_eq!((mail.posts.len(), post.unread()), (1, 1));
-        assert!(
-            post.copies
-                .iter()
-                .any(|(mailbox, read)| mailbox == "w1" && read.is_some())
-        );
+        // The copies stay in the order of their mailboxes, read or not.
+        let read: Vec<(&str, bool)> = post
+            .copies
+            .iter()
+            .map(|(mailbox, read)| (mailbox.as_str(), read.is_some()))
+            .collect();
+        assert_eq!(read, [("w1", true), ("w2", false)]);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

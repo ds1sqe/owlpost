@@ -58,7 +58,7 @@ Guides
   owl lane help env         the variables of the workers and the watchdog
   owl lane help <command>   options and examples
 
-Built without the lanes, owl is only the mail:
+Built without the lanes and the viewer, owl is only the mail:
   cargo install owlpost --no-default-features";
 
 pub const LANE_COMMANDS: [Command; 8] = [

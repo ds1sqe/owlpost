@@ -11,6 +11,8 @@ mod ui;
 use std::collections::HashMap;
 use std::io::{self, IsTerminal};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ratatui::DefaultTerminal;
@@ -25,7 +27,7 @@ use crate::error::{Error, Result};
 use crate::help::{Command, page};
 use crate::store::{self, Store};
 use crate::{out, util};
-use rooms::{Agent, Mail, Room};
+use rooms::{Agent, Mail, Places, Room};
 use ui::{Drawn, Person, Scene};
 
 /// What the mail's front page says about the viewer.
@@ -47,7 +49,7 @@ it was sent, who wrote to whom, what kind it is and whether it was read
 
 On the left are the rooms and the people of the open one: ● is an agent that
 listens now, ○ one that does not, with its unread mail and when it last
-listened. Below the open room runs the newest mail of every room.
+listened. Below the open room runs the newest mail, whatever its room.
 
 It only reads. Nothing is marked read, and no agent is woken.
 
@@ -63,7 +65,10 @@ list goes from room to room. While owl view runs, the terminal selects text
 with shift held down.
 
 An agent's repository is the one its folder is in; when that says nothing,
-its lead's, or the one of the agents it leads. Times are local.
+its lead's, or the one most of the agents it leads are in. A message is in
+the repository of its sender, or of whom it was sent to when the sender's is
+not known for sure. A time is when the message arrived, on the local clock
+as it stood when owl view started.
 
 Example:
   owl view",
@@ -85,7 +90,7 @@ pub fn run(argv: &[String]) -> u8 {
 fn command(argv: &[String]) -> Result<()> {
     if argv
         .iter()
-        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "help"))
     {
         out!("{}", page(&VIEW));
         return Ok(());
@@ -96,13 +101,23 @@ fn command(argv: &[String]) -> Result<()> {
     let store = Ctx::new(&args).store;
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
         return Err(Error::Usage(
-            "owl view draws in a terminal. For text, one line a message: `owl log`".into(),
+            "it draws in a terminal. For text, one line a message: `owl log`".into(),
         ));
     }
-    let mut terminal = ratatui::init();
+    // Told to end, it leaves the terminal as it found it.
+    let ended = Arc::new(AtomicBool::new(false));
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&ended));
+    let mut terminal = ratatui::try_init()?;
+    // ratatui's own hook puts the screen back when owl panics; of the
+    // mouse it does not know.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+        hook(info);
+    }));
     // Without the mouse the keys still do everything.
     let _ = execute!(io::stdout(), EnableMouseCapture);
-    let watched = watch(&mut terminal, &store);
+    let watched = watch(&mut terminal, &store, &ended);
     let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
     watched
@@ -129,7 +144,8 @@ fn zone() -> i64 {
 }
 
 /// The agents of a store with what places each in a repository.
-/// `folders` remembers what git said of each folder, so it is asked once.
+/// `folders` remembers what git said of each folder, so it is not asked
+/// for every agent and every look.
 fn agents(store: &Store, folders: &mut HashMap<String, Option<String>>) -> Vec<Agent> {
     store
         .agents()
@@ -158,8 +174,9 @@ fn agents(store: &Store, folders: &mut HashMap<String, Option<String>>) -> Vec<A
         .collect()
 }
 
-/// The people of a room as the store knows them now.
-fn people(store: &Store, room: &Room, mail: &Mail) -> Vec<Person> {
+/// The people of a room as the store knows them now. A name on a message
+/// is whatever its file says, so only an agent of the store is looked up.
+fn people(store: &Store, room: &Room, mail: &Mail, known: &[Agent]) -> Vec<Person> {
     room.people(&mail.posts)
         .into_iter()
         .map(|name| {
@@ -169,6 +186,15 @@ fn people(store: &Store, room: &Room, mail: &Mail) -> Vec<Person> {
                 .flat_map(|post| &post.copies)
                 .filter(|(mailbox, read)| *mailbox == name && read.is_none())
                 .count();
+            if !known.iter().any(|agent| agent.name == name) {
+                return Person {
+                    name,
+                    listening: false,
+                    seen: None,
+                    unread,
+                    gone: "unknown".into(),
+                };
+            }
             let state = store.get(&name, "state");
             Person {
                 listening: store.listening(&name),
@@ -192,51 +218,72 @@ fn short(path: &Path) -> String {
     }
 }
 
-fn watch(terminal: &mut DefaultTerminal, store: &Store) -> Result<()> {
+fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> Result<()> {
     let zone = zone();
     let mut mail = Mail::default();
     let mut folders = HashMap::new();
-    let (mut rooms, mut census) = (Vec::new(), 0);
-    let mut looked: Option<Instant> = None;
+    let (mut known, mut rooms): (Vec<Agent>, Vec<Room>) = (Vec::new(), Vec::new());
+    let (mut looked, mut looks) = (None::<Instant>, 0u64);
     // The open room, by what it is: the list moves as mail comes in.
     let mut open: Option<(String, String)> = None;
-    let (mut scroll, mut drawn) = (0usize, Drawn::default());
-    loop {
+    let (mut at, mut scroll, mut drawn) = (0usize, 0usize, Drawn::default());
+    // Whether the screen is behind what there is to show. It is painted
+    // only then: a frame costs as much as the open room is long.
+    let mut stale = true;
+    while !ended.load(Ordering::Relaxed) {
         if looked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
             looked = Some(Instant::now());
-            let agents = agents(store, &mut folders);
-            // The list of agents is read each time: a new one's first
-            // message must land in its repository's room.
-            if mail.refresh(store) || agents.len() != census {
-                census = agents.len();
-                rooms = rooms::rooms(&mail.posts, &rooms::repos(&agents));
+            // A folder may become a repository while owl view runs.
+            if looks % 60 == 0 {
+                folders.clear();
             }
+            looks += 1;
+            // The agents are read each time: a new one's first message
+            // must land in its repository's room, and a record that
+            // changes moves its agent.
+            let agents = agents(store, &mut folders);
+            if mail.refresh(store) || agents != known {
+                known = agents;
+                rooms = rooms::rooms(&mail.posts, &Places::of(&known));
+            }
+            // The clock and the ages have moved on in any case.
+            stale = true;
         }
-        let at = open
-            .as_ref()
-            .and_then(|(repo, topic)| {
-                rooms
-                    .iter()
-                    .position(|room| room.repo == *repo && room.topic == *topic)
-            })
-            .unwrap_or(0);
-        let people = rooms
-            .get(at)
-            .map(|room| people(store, room, &mail))
-            .unwrap_or_default();
-        let scene = Scene {
-            store: short(&store.mail),
-            agents: census,
-            posts: &mail.posts,
-            rooms: &rooms,
-            open: at,
-            people: &people,
-            scroll,
-            now: util::now(),
-            zone,
-        };
-        terminal.draw(|frame| drawn = ui::draw(frame, &scene))?;
-        scroll = scroll.min(drawn.most);
+        if stale {
+            stale = false;
+            let key = |room: &Room| (room.repo.clone(), room.topic.clone());
+            let found = open
+                .as_ref()
+                .and_then(|open| rooms.iter().position(|room| key(room) == *open));
+            at = match found {
+                Some(at) => at,
+                // Nothing was opened yet, or the open room is no more: the
+                // newest it is, from its latest post, and it stays open
+                // when another room gets newer mail.
+                None => {
+                    open = rooms.first().map(key);
+                    scroll = 0;
+                    0
+                }
+            };
+            let people = rooms
+                .get(at)
+                .map(|room| people(store, room, &mail, &known))
+                .unwrap_or_default();
+            let scene = Scene {
+                store: short(&store.mail),
+                agents: known.len(),
+                posts: &mail.posts,
+                rooms: &rooms,
+                open: at,
+                people: &people,
+                scroll,
+                now: util::now(),
+                zone,
+            };
+            terminal.draw(|frame| drawn = ui::draw(frame, &scene))?;
+            scroll = scroll.min(drawn.most);
+        }
 
         if !event::poll(Duration::from_millis(100))? {
             continue;
@@ -284,7 +331,7 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store) -> Result<()> {
                     scroll = 0;
                     None
                 }
-                _ => None,
+                _ => continue,
             },
             Event::Mouse(mouse) => {
                 let over_rooms = drawn.in_rooms(mouse.column, mouse.row);
@@ -302,11 +349,15 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store) -> Result<()> {
                         scroll = scroll.saturating_sub(3);
                         None
                     }
-                    _ => None,
+                    // A mouse that only moves reports each cell it
+                    // crosses, and changes nothing.
+                    _ => continue,
                 }
             }
-            _ => None,
+            Event::Resize(..) => None,
+            _ => continue,
         };
+        stale = true;
         if let Some(room) = to.and_then(|to| rooms.get(to)) {
             // A room opens at its latest post.
             if open.as_ref() != Some(&(room.repo.clone(), room.topic.clone())) {
@@ -315,4 +366,5 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store) -> Result<()> {
             open = Some((room.repo.clone(), room.topic.clone()));
         }
     }
+    Ok(())
 }
