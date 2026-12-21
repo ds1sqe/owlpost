@@ -3,12 +3,12 @@
 //! and a row of keys.
 
 use ratatui::Frame;
+use ratatui::buffer::CellWidth;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line as Row, Span};
 use ratatui::widgets::{Block, Paragraph};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use std::collections::HashMap;
 
@@ -141,12 +141,12 @@ fn ago(secs: u64) -> String {
 
 /// What the terminal draws of `text`, piece by piece, and the cells each
 /// piece takes. ratatui draws a letter and its marks as one, and leaves
-/// control characters out; rows are measured the same way here, or they
-/// would end past the edge.
+/// control characters out; rows are measured the same way here, with its
+/// own measure, or they would end past the edge.
 fn pieces(text: &str) -> impl DoubleEndedIterator<Item = (&str, usize)> {
     text.graphemes(true)
         .filter(|piece| !piece.contains(char::is_control))
-        .map(|piece| (piece, piece.width()))
+        .map(|piece| (piece, usize::from(piece.cell_width())))
 }
 
 fn cells(text: &str) -> usize {
@@ -314,30 +314,31 @@ pub fn post_rows(post: &Post, asked: Option<&Post>, width: usize, zone: i64) -> 
     rows
 }
 
-/// The header in `width` cells: where the mail is gives way first, so
-/// the counts and the clock stay.
+/// The header in `width` cells: where the mail is gives way first, then
+/// the start of the room's name, so the counts and the clock stay.
 fn header_row(scene: &Scene, width: usize) -> Row<'static> {
     let unread: usize = scene.rooms.iter().map(|room| room.unread).sum();
-    let mut spans = vec![Span::styled(
-        " owlpost ",
-        bold().fg(Color::Black).bg(Color::Yellow),
-    )];
-    if let Some(room) = scene.rooms.get(scene.open) {
-        spans.push(Span::styled(format!("  {}  ", room_name(room)), bold()));
-    }
+    let badge = " owlpost ";
     let counts = format!(
         " {} agents  {} messages  {unread} unread",
         scene.agents,
         scene.posts.len(),
     );
-    let store = format!("   {}", scene.store);
     let live = format!("   live {}", &local(scene.now, scene.zone)[11..19]);
-    let used: usize = spans.iter().map(|span| cells(&span.content)).sum();
-    let store = Some(store)
-        .filter(|store| used + cells(&counts) + cells(store) + cells(&live) <= width)
+    let fixed = cells(badge) + cells(&counts) + cells(&live);
+    let room = scene.rooms.get(scene.open).map(|room| {
+        let name = tail(&room_name(room), width.saturating_sub(fixed + 4).max(8));
+        format!("  {name}  ")
+    });
+    let room = room.unwrap_or_default();
+    let store = Some(format!("   {}", scene.store))
+        .filter(|store| fixed + cells(&room) + cells(store) <= width)
         .unwrap_or_default();
-    spans.push(Span::styled(format!("{counts}{store}{live}"), dim()));
-    Row::from(spans)
+    Row::from(vec![
+        Span::styled(badge, bold().fg(Color::Black).bg(Color::Yellow)),
+        Span::styled(room, bold()),
+        Span::styled(format!("{counts}{store}{live}"), dim()),
+    ])
 }
 
 /// `reovim # ux58`: a room by its repository and topic.
@@ -952,6 +953,25 @@ mod tests {
             (tail("atlas-master", 8), tail("abc", 0)),
             ("…-master".to_string(), String::new())
         );
+    }
+
+    #[test]
+    fn the_header_keeps_its_clock_whatever_the_room_is_called() {
+        let (mut posts, places, people) = talk();
+        for post in &mut posts {
+            post.task = format!("{}-of-the-feature-that-has-a-long-name", post.task);
+        }
+        let rooms = rooms::rooms(&posts, &places);
+        let top = |width| text(&paint(&scene(&posts, &rooms, &people, 0), width, 24).0)[0].clone();
+        assert_eq!(
+            top(80),
+            " owlpost   …at-has-a-long-name   3 agents  12 messages  2 unread   live 17:41:40"
+                .trim_end()
+        );
+        assert!(top(40).contains("…"), "{}", top(40));
+        // ratatui gives a half-width kana with its sound mark three
+        // cells; a row is measured as it will be drawn.
+        assert_eq!(wrap("ﾊﾟﾊﾟﾊﾟ", 6), ["ﾊﾟﾊﾟ", "ﾊﾟ"]);
     }
 
     #[test]

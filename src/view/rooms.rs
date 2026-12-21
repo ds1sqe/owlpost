@@ -89,6 +89,12 @@ impl Mail {
     }
 }
 
+/// What a message says, without the characters that are not drawn: a
+/// file may hold any, and the rows are measured by what is left.
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// Letters in the order of their file names, which is the order they
 /// were sent in, as posts: the copies of a broadcast become one.
 fn posts<'a>(letters: impl Iterator<Item = &'a Letter>) -> Vec<Post> {
@@ -96,7 +102,7 @@ fn posts<'a>(letters: impl Iterator<Item = &'a Letter>) -> Vec<Post> {
     let mut at: HashMap<&str, usize> = HashMap::new();
     for letter in letters {
         let m = &letter.message;
-        let copy = (m.to.clone(), letter.read_at);
+        let copy = (plain(&m.to), letter.read_at);
         if let Some(&index) = at.get(m.id.as_str()) {
             posts[index].copies.push(copy);
             continue;
@@ -105,18 +111,18 @@ fn posts<'a>(letters: impl Iterator<Item = &'a Letter>) -> Vec<Post> {
         posts.push(Post {
             id: m.id.clone(),
             at: letter.at,
-            from: m.from.clone(),
-            to: m.addr.clone(),
-            kind: m.kind.clone(),
-            task: m.task.clone(),
+            from: plain(&m.from),
+            to: plain(&m.addr),
+            kind: plain(&m.kind),
+            task: plain(&m.task),
             re: m.re.clone(),
-            refs: m.header("X-Owl-Refs").to_string(),
+            refs: plain(m.header("X-Owl-Refs")),
             // A terminal draws no tab: it stands for the indent it makes.
             text: m
                 .body()
                 .trim_end()
                 .lines()
-                .map(|line| line.replace('\t', "    "))
+                .map(|line| plain(&line.replace('\t', "    ")))
                 .collect(),
             copies: vec![copy],
         });
@@ -144,11 +150,12 @@ pub struct Agent {
 #[derive(Default)]
 pub struct Places {
     /// As its own folder says, else its lead's: a stopped worker's
-    /// worktree is often gone.
+    /// worktree is often gone. Else the one all the agents below it are
+    /// in: a lead often sits outside the repository its workers are in.
     sure: HashMap<String, String>,
-    /// Those, and for the agents they leave out the one most of the
-    /// agents they lead have: a lead often sits outside the repository
-    /// its workers are in. An agent that nothing places is in neither.
+    /// Those, and for an agent with agents of several repositories below
+    /// it (a human's own agent) the one most of them are in: a guess. An
+    /// agent that nothing places is in neither.
     any: HashMap<String, String>,
 }
 
@@ -174,36 +181,56 @@ impl Places {
             .filter_map(|a| Some((a.name.clone(), a.own.clone()?)))
             .collect();
         follow(agents, &mut sure);
-        let mut any = sure.clone();
-        loop {
-            let mut found = Vec::new();
-            for agent in agents.iter().filter(|a| !any.contains_key(&a.name)) {
-                let mut led: BTreeMap<&str, usize> = BTreeMap::new();
-                for worker in agents.iter().filter(|w| w.lead == agent.name) {
-                    if let Some(repo) = any.get(&worker.name) {
-                        *led.entry(repo).or_default() += 1;
-                    }
+        // Each agent that is placed counts for everyone above it that is
+        // not: for its lead, its lead's lead and so on.
+        let lead_of: HashMap<&str, &str> = agents
+            .iter()
+            .map(|a| (a.name.as_str(), a.lead.as_str()))
+            .collect();
+        let mut below: HashMap<&str, BTreeMap<&str, usize>> = HashMap::new();
+        for agent in agents {
+            let Some(repo) = sure.get(&agent.name) else {
+                continue;
+            };
+            // Leads may go in a circle: nobody is counted for twice.
+            let mut seen = vec![agent.name.as_str()];
+            let mut above = agent.lead.as_str();
+            while let Some(next) = lead_of.get(above).filter(|_| !seen.contains(&above)) {
+                if !sure.contains_key(above) {
+                    *below.entry(above).or_default().entry(repo).or_default() += 1;
                 }
-                // The first name wins a tie, so the answer does not change
-                // from one look to the next.
-                let most = led.values().copied().max();
-                if let Some((repo, _)) = led.iter().find(|(_, count)| Some(**count) == most) {
-                    found.push((agent.name.clone(), repo.to_string()));
-                }
+                seen.push(above);
+                above = next;
             }
-            if found.is_empty() {
-                break;
-            }
-            any.extend(found);
         }
+        let (mut agreed, mut guessed) = (Vec::new(), Vec::new());
+        for (name, repos) in below {
+            // The first name wins a tie, so the answer does not change
+            // from one look to the next.
+            let most = repos.values().copied().max();
+            let Some((repo, _)) = repos.iter().find(|(_, count)| Some(**count) == most) else {
+                continue;
+            };
+            let place = (name.to_string(), repo.to_string());
+            if repos.len() == 1 {
+                agreed.push(place);
+            } else {
+                guessed.push(place);
+            }
+        }
+        sure.extend(agreed);
+        follow(agents, &mut sure);
+        let mut any = sure.clone();
+        any.extend(guessed);
         follow(agents, &mut any);
         Places { sure, any }
     }
 
     /// The repository a post belongs to: its sender's, or that of whom it
     /// was sent to. Who is surely in one comes first, so what a human's
-    /// own agent writes to a lead is in that lead's repository, whatever
-    /// else the human leads. Empty when nobody of the post has one.
+    /// own agent writes to a lead is in that lead's repository, and so is
+    /// the answer, whatever else the human leads. Empty when nobody of
+    /// the post has one.
     fn of_post(&self, post: &Post) -> &str {
         let ends = || {
             let to = post.copies.iter().map(|(mailbox, _)| mailbox);
@@ -327,7 +354,7 @@ pub mod tests {
     #[test]
     fn an_agent_is_placed_by_its_folder_its_lead_or_its_workers() {
         let placed = Places::of(&[
-            // A lead outside any repository: placed by its workers.
+            // A lead outside any repository, with workers in two.
             agent("lead", "user", None),
             agent("w1", "lead", Some("reovim")),
             agent("w2", "lead", Some("reovim")),
@@ -337,29 +364,44 @@ pub mod tests {
             // Its own agent, in turn, by the worker.
             agent("sub", "gone", None),
             agent("user", "", None),
-            // One whose lead has a folder is surely where the lead is.
-            agent("w4", "w3", None),
+            // A lead outside the one repository all its workers are in,
+            // and a worker of its whose worktree is gone.
+            agent("solo", "user", None),
+            agent("s1", "solo", Some("atlas")),
+            agent("s2", "solo", None),
+            // One whose lead has a folder is where the lead is.
+            agent("w4", "w1", None),
         ]);
-        for name in ["lead", "w1", "gone", "sub"] {
-            assert_eq!(
-                placed.any.get(name).map(String::as_str),
-                Some("reovim"),
-                "{name}"
-            );
-        }
+        let sure = |name: &str| placed.sure.get(name).map(String::as_str);
+        let any = |name: &str| placed.any.get(name).map(String::as_str);
         assert_eq!(
-            (&placed.any["w3"], &placed.sure["w4"]),
-            (&"fipe".to_string(), &"fipe".to_string())
+            ["w1", "w3", "w4", "solo", "s1", "s2"].map(sure),
+            ["reovim", "fipe", "reovim", "atlas", "atlas", "atlas"].map(Some)
         );
-        // Nothing places the human's agent: it leads `lead`, which is
-        // placed, so it is taken for one of that repository's. That is a
-        // guess, and so is the place of a lead outside its repository.
-        assert_eq!(placed.any["user"], "reovim");
-        for name in ["user", "lead", "gone", "sub"] {
-            assert!(!placed.sure.contains_key(name), "{name}");
+        // Where the agents below are in several repositories, most of them
+        // say where: a guess, and so is the place of those who follow it.
+        // Nothing else places the human's agent.
+        for name in ["lead", "gone", "sub", "user"] {
+            assert_eq!((sure(name), any(name)), (None, Some("reovim")), "{name}");
         }
-        let nowhere = Places::of(&[agent("alone", "", None), agent("self", "self", None)]);
+        // Nobody below, nobody above, or only each other.
+        let nowhere = Places::of(&[
+            agent("alone", "", None),
+            agent("self", "self", None),
+            agent("a", "b", None),
+            agent("b", "a", None),
+        ]);
         assert!(nowhere.any.is_empty());
+        // A circle of leads above a placed agent ends, and counts it once.
+        let circle = Places::of(&[
+            agent("a", "b", None),
+            agent("b", "a", None),
+            agent("w", "a", Some("atlas")),
+        ]);
+        assert_eq!(
+            (&circle.sure["a"], &circle.sure["b"]),
+            (&"atlas".to_string(), &"atlas".to_string())
+        );
     }
 
     #[test]
@@ -399,32 +441,47 @@ pub mod tests {
 
     #[test]
     fn a_talk_stays_in_one_room_when_one_side_leads_two_repositories() {
-        // The human's agent sits in no repository and leads one lead in
-        // each of two; by the agents it leads it would be in `alpha`.
+        // The human's agent sits in no repository and leads a lead in
+        // each of two; neither lead sits in its repository either. By
+        // the agents below it the human would be in `alpha`.
         let places = Places::of(&[
             agent("user", "", None),
-            agent("alpha-lead", "user", Some("alpha")),
-            agent("beta-lead", "user", Some("beta")),
+            agent("alpha-lead", "user", None),
+            agent("alpha-w", "alpha-lead", Some("alpha")),
+            agent("beta-lead", "user", None),
+            agent("beta-w", "beta-lead", Some("beta")),
         ]);
-        let mut all = post(30, "user", "*-lead", "", false);
-        all.copies = vec![("alpha-lead".into(), None), ("beta-lead".into(), Some(31))];
+        let cast = |at, from: &str, to: &str, mailboxes: &[&str]| {
+            let mut post = post(at, from, to, "", false);
+            post.copies = mailboxes.iter().map(|m| (m.to_string(), None)).collect();
+            post
+        };
         let posts = vec![
             post(10, "user", "beta-lead", "port", true),
             post(20, "beta-lead", "user", "port", false),
-            all,
-            post(40, "user", "user", "", true),
+            // A broadcast of the human's is with the first of its
+            // mailboxes by name; a lead's is in the lead's repository,
+            // whoever else gets it.
+            cast(30, "user", "*-lead", &["alpha-lead", "beta-lead"]),
+            cast(
+                40,
+                "beta-lead",
+                "all",
+                &["alpha-lead", "alpha-w", "beta-w", "user"],
+            ),
+            // A note to itself is where the guess puts the human.
+            post(50, "user", "user", "", true),
         ];
         let shown: Vec<(String, usize)> = rooms(&posts, &places)
             .iter()
             .map(|r| (format!("{} # {}", r.repo, r.title()), r.posts.len()))
             .collect();
-        // The question and its answer are both in beta. A broadcast is
-        // with the first of its mailboxes by name, and a note to itself
-        // where the guess puts the human.
+        // The question and its answer are both in beta.
         assert_eq!(
             shown,
             [
                 ("alpha # general".to_string(), 2),
+                ("beta # general".to_string(), 1),
                 ("beta # port".to_string(), 2)
             ]
         );

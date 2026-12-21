@@ -525,7 +525,7 @@ view() { tmux new-session -d -s "$vs" -x 120 -y 30 "exec env OWL_ROOT='$OWL_ROOT
 screen() { tmux capture-pane -p -t "=$vs:"; }
 # Wait until the screen shows a text.
 shows() { for _ in $(seq 20); do screen | grep -q -- "$1" && return; sleep 0.5; done; return 1; }
-view off; shows "Lunch at noon"; shot=$(screen)
+first=$(snap); view off; shows "Lunch at noon"; shot=$(screen); opened=$(snap)
 check "view opens a room, under its repository, with the others beside it" 'grep -q "^ owlpost   atlas # general " <<<"$shot" && grep -q "│atlas" <<<"$shot" && grep -q "▸ general" <<<"$shot" && grep -q "│  login " <<<"$shot" && grep -q "3 agents  3 messages  2 unread" <<<"$shot"'
 check "mail from an agent with no repository is in the room of whom it writes to" 'grep -q "passer → atlas-lead  note ●" <<<"$shot" && ! grep -q "no repository" <<<"$shot"'
 # Mail to another room: the newest room is the first of the list now, and
@@ -550,7 +550,7 @@ before=$(snap)
 tmux send-keys -t "=$vs:" -l $'\033[<0;5;5M'; tmux send-keys -t "=$vs:" -l $'\033[<0;5;5m'; shows "▸ general"
 check "a click on a room opens it" 'screen | grep -q "^ owlpost   atlas # general " && screen | grep -q "▸ general" && screen | grep -q "│  login "'
 tmux send-keys -t "=$vs:" -l $'\033[<64;60;8M'; tmux send-keys -t "=$vs:" PageUp; sleep 2.5
-check "the viewer changes nothing in the store" '[ "$(snap)" = "$before" ]'
+check "the viewer changes nothing in the store: not when it opens, not for a key, a click or the wheel" '[ "$opened" = "$first" ] && [ "$(snap)" = "$before" ]'
 tmux send-keys -t "=$vs:" q
 for _ in $(seq 10); do tmux has-session -t "=$vs" 2>/dev/null || break; sleep 0.5; done
 check "q ends the viewer" '! tmux has-session -t "=$vs" 2>/dev/null'
@@ -558,13 +558,13 @@ check "q ends the viewer" '! tmux has-session -t "=$vs" 2>/dev/null'
 view on; shows "▸ login"
 kill -TERM "$(tmux display -p -t "=$vs:" '#{pane_pid}')"
 for _ in $(seq 10); do [ "$(tmux display -p -t "=$vs:" '#{pane_dead}')" = 1 ] && break; sleep 0.5; done
-check "ended by a signal, it leaves the terminal as it found it" '[ "$(tmux display -p -t "=$vs:" "#{pane_dead} #{alternate_on} #{mouse_any_flag}")" = "1 0 0" ]'
+check "ended by a signal, it leaves its screen and gives the mouse back" '[ "$(tmux display -p -t "=$vs:" "#{pane_dead} #{alternate_on} #{mouse_any_flag}")" = "1 0 0" ]'
 tmux kill-session -t "=$vs"
 err=$(owl view </dev/null 2>&1 >/dev/null); rc=$?
 check "without a terminal it says where text is to be had" '[ $rc -eq 2 ] && grep -q "^owl view: it draws in a terminal.*owl log" <<<"$err"'
 check "the viewer has its page, and its word is no agent name" 'owl help | grep -q "^  view " && owl help view | grep -q "^usage: owl view" && owl view --help | grep -q "^usage: owl view" && owl view help | grep -q "^usage: owl view" && ! A add view 2>/dev/null'
-err=$(owl veiw 2>&1; owl lnae 2>&1); rc=$?
-check "a mistyped add-on gets a suggestion too" '[ $rc -eq 2 ] && grep -q "did you mean .view.?" <<<"$err" && grep -q "did you mean .lane.?" <<<"$err"'
+err=$(owl veiw 2>&1); rc=$?; err2=$(owl lnae 2>&1); rc2=$?
+check "a mistyped add-on gets a suggestion too" '[ $rc -eq 2 ] && [ $rc2 -eq 2 ] && grep -q "did you mean .view.?" <<<"$err" && grep -q "did you mean .lane.?" <<<"$err2"'
 
 # Lanes, with a stand-in for the Codex CLI: an optional trust dialog, the
 # handshake, then one inbox read per line typed into its pane. It runs owl

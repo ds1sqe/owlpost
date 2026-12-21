@@ -21,6 +21,8 @@ use ratatui::crossterm::event::{
     MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::flag;
 
 use crate::cli::{Args, Ctx, repo_of};
 use crate::error::{Error, Result};
@@ -65,10 +67,10 @@ list goes from room to room. While owl view runs, the terminal selects text
 with shift held down.
 
 An agent's repository is the one its folder is in; when that says nothing,
-its lead's, or the one most of the agents it leads are in. A message is in
-the repository of its sender, or of whom it was sent to when the sender's is
-not known for sure. A time is when the message arrived, on the local clock
-as it stood when owl view started.
+its lead's, or the one the agents below it are in. A message is in the
+repository of its sender. When the sender has none, or has agents of several
+below it, the message is in that of whom it was sent to. A time is when the
+message arrived, on the local clock as it stood when owl view started.
 
 Example:
   owl view",
@@ -88,9 +90,10 @@ pub fn run(argv: &[String]) -> u8 {
 }
 
 fn command(argv: &[String]) -> Result<()> {
-    if argv
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "help"))
+    if argv.first().is_some_and(|arg| arg == "help")
+        || argv
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
     {
         out!("{}", page(&VIEW));
         return Ok(());
@@ -104,10 +107,18 @@ fn command(argv: &[String]) -> Result<()> {
             "it draws in a terminal. For text, one line a message: `owl log`".into(),
         ));
     }
-    // Told to end, it leaves the terminal as it found it.
+    // Told to end, it leaves the terminal as it found it. Told again
+    // before it has, it ends at once: it may be stuck on a folder or a
+    // terminal that does not answer.
     let ended = Arc::new(AtomicBool::new(false));
-    let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&ended));
-    let mut terminal = ratatui::try_init()?;
+    for signal in [SIGTERM, SIGINT, SIGHUP] {
+        let _ = flag::register_conditional_shutdown(signal, 1, Arc::clone(&ended));
+        let _ = flag::register(signal, Arc::clone(&ended));
+    }
+    // A terminal that is set up half is put back before the error is said.
+    let mut terminal = ratatui::try_init().inspect_err(|_| {
+        let _ = ratatui::try_restore();
+    })?;
     // ratatui's own hook puts the screen back when owl panics; of the
     // mouse it does not know.
     let hook = std::panic::take_hook();

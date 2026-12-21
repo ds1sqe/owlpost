@@ -22,9 +22,8 @@ path = "src/main.rs"
 serde_json = { version = "1", optional = true }
 # Only the viewer needs these: it draws in a terminal.
 ratatui = { version = "0.30", optional = true, default-features = false, features = ["crossterm"] }
-unicode-width = { version = "0.2", optional = true }
-# Both come with ratatui already: text is measured the way it draws it,
-# and a signal to end is heard.
+# Both come with ratatui already: text is cut where it would cut it, and
+# a signal to end is heard.
 unicode-segmentation = { version = "1", optional = true }
 signal-hook = { version = "0.3", optional = true, default-features = false }
 
@@ -35,4 +34,4 @@ default = ["lane", "view"]
 lane = ["dep:serde_json"]
 # The mail as chat rooms in a terminal, for a human: `owl view`. Without
 # this and the lanes owl is only the mail, and has no dependency.
-view = ["dep:ratatui", "dep:unicode-width", "dep:unicode-segmentation", "dep:signal-hook"]
+view = ["dep:ratatui", "dep:unicode-segmentation", "dep:signal-hook"]
