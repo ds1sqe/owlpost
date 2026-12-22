@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.5.0 (2026-12-22)
 - `owl log --agent` and `owl ls` take a name pattern, quoted, as
   `owl send` does. `owl ls 'reovim-*'` says whom a broadcast would
   reach before it is sent; `owl ls <name>` lists one agent, gone or not.
