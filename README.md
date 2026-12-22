@@ -36,6 +36,7 @@ owl status 5f5e57b3                       # who has read it
 owl open                                  # what still waits for a reply
 
 owl view                                  # for you: the mail as chat rooms
+owl remote add box                        # and those of another machine with them
 ```
 
 The letter is the file. A wake-up is only the owl tapping at the window:
@@ -84,7 +85,7 @@ An agent does the same. It loads the skill below, or reads `owl help`.
 
 ## Install
 ```
-cargo install owlpost                         # owl, with the lanes and the viewer
+cargo install owlpost                         # owl, with lanes, viewer and remotes
 cargo install owlpost --no-default-features   # only the mail: no dependency at all
 ```
 The viewer and the lanes on macOS are in owl from 0.4.0 on. What is not
@@ -130,6 +131,7 @@ Mail is ordinary mail, in the conventional places:
 ~/.local/share/owlpost/<agent>/{tmp,new,cur}/   one Maildir per agent ($XDG_DATA_HOME)
 ~/.local/state/owlpost/agents/<agent>/          record and heartbeats ($XDG_STATE_HOME)
 ~/.local/state/owlpost/log/owl.log              what the lanes report: wake-ups, the watchdog
+~/.local/state/owlpost/remotes/<name>/          the copy of a remote's mail
 ```
 A message is written in `tmp/`, renamed into `new/`, and moved to `cur/`
 when its recipient reads it. Each has `From`, `To`, `Date`, `Message-ID`,
@@ -173,6 +175,29 @@ panes can be dragged; there are keys for all of it (`owl help view`). It
 only reads: no message is marked read and nobody is woken. A viewer needs
 a library to draw with, so it is a cargo feature (`view`, on by default)
 like the lanes.
+
+## Remotes: the mail of another machine
+Agents on another machine can be read along with too, from owl 0.8.0 on
+both. `box` is a name that `ssh box` understands:
+
+```bash
+owl remote add box          # or: owl remote add box me@192.0.2.7
+owl view                    # your rooms, and those of box
+owl view box                # those of box alone
+```
+
+Its repositories are listed as `box: atlas`, its agents as `box/bob`.
+`add` connects at once, and when that fails it says what helps: a key for
+ssh, or an owl over there. There is no port to open and nothing to keep
+running: `owl view` starts `owl serve` there through ssh, and it ends with
+the viewer.
+
+A remote is for reading. Nothing changes there and nobody is woken; mail
+to `box/bob` is not possible yet. All its mail is copied to this machine,
+into a folder for you alone, and `owl remote rm box` deletes that. While
+box is away, the rooms stay as they were and the top row says since when.
+`owl help remote` has the other kinds of address, and the line that limits
+an ssh key to `owl serve`.
 
 ## Lanes: a lead and its workers
 An add-on (the `lane` cargo feature, on by default). On top of the
@@ -263,6 +288,8 @@ owl trusts everything that runs as you, and nothing else.
   rooms of the mail, `ui.rs` paints them. The pictures above are not
   recorded: `docs/picture.sh` has a test paint each screen and makes
   `docs/view.png`, `docs/view.gif` and `docs/social-preview.png` of them.
+- `src/remote/`: remotes, behind the `remote` feature: `serve.rs` is the
+  far end, `link.rs` keeps the copy.
 - `skills/owlpost/`: the lead skill (Claude Code and Codex);
   `references/protocol.md` is the wire format (v4).
 - `skills/owlpost-worker/`: the worker skill, also built into the

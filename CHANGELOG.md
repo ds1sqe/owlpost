@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.0 (unreleased)
+- Remotes: `owl remote add box` once, and `owl view` shows the mail of
+  the owl on `box` below your own, through ssh and for reading only.
+  `owl view box` shows it alone, `owl view --local` leaves it out. A
+  remote that does not answer is named with since when, and its mail as
+  it was stays in sight. Both machines need this version. New words, so
+  no longer names for agents: `remote` and `serve`.
+
 ## 0.7.0 (2026-12-22)
 - `o` in `owl view` shows only what is online: the rooms where two of
   the people have listened within the hour or are woken by the lanes,

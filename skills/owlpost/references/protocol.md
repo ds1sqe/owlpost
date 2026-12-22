@@ -293,6 +293,25 @@ the pane, and `owl lane start` refuses while another Codex thread is
 working in the worktree. A start that fails before the hello-ack takes
 its `hello` back, so the next start's worker reads exactly one.
 
+## Remotes
+`owl remote add <name>` keeps a copy of another machine's store, laid out
+as one, in `remotes/<name>/` of the state folder. The far end is `owl
+serve` on its stdin and stdout. It says `owl serve 1 <version>`; the near
+end says what it holds (`have <count>`, then a path `<agent>/<new or
+cur>/<file>` a line), and `look` each time it wants what is new. The
+answer is a line for each, with that many bytes after those that end in a
+size:
+
+```
+now <seconds>                          the far clock
+agent <name> <beat> <on|off> <size>    state, lead, notify and repo
+move <path> <path>                     a message was read
+gone <path>
+mail <path> <mtime> <size>             a message file as it is
+end
+```
+`owl serve` only reads.
+
 ## Reports
 A bug in owl itself, or an idea for it, is a message to `postmaster`, a
 mailbox nobody registers: it is there as soon as somebody writes to it,

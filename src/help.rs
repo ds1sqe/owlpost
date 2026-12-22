@@ -97,6 +97,7 @@ State and logs:
   ~/.local/state/owlpost/agents/<agent>/agent   the agent's record (`owl help agent`)
   ~/.local/state/owlpost/agents/<agent>/watch   heartbeat of its `owl watch` or `owl wait`
   ~/.local/state/owlpost/log/owl.log            what add-ons report: wake-ups and the like
+  ~/.local/state/owlpost/remotes/<name>/        the copy of a remote (`owl help remote`)
 
 $XDG_DATA_HOME moves the mail, $XDG_STATE_HOME the state. owl makes both
 folders for their owner alone (mode 0700); one that is already there keeps
