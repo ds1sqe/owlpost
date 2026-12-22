@@ -693,7 +693,7 @@ fn inbox(ctx: &Ctx, a: &Args) -> Result<u8> {
         // the file itself, with every header.
         if a.flag("--full") {
             let head = format!("==> {} {} from {}", m.short(), m.kind, m.from);
-            out!("{head}\n{}\n", m.raw.trim_end_matches('\n'));
+            out!("{head}\n{}\n", whole(&m.raw));
         } else {
             out!("{}", show(&ctx.store, &m));
         }
@@ -702,6 +702,18 @@ fn inbox(ctx: &Ctx, a: &Args) -> Result<u8> {
         }
     }
     Ok(0)
+}
+
+/// A message's file as `--full` prints it, below its `==>` line. A line of
+/// the file that starts like one gets a `>` before it, as mbox does with
+/// `From `, so a line that starts with `==> ` is always owl's own.
+fn whole(raw: &str) -> String {
+    let quote = |line: &str| {
+        let mark = line.trim_start_matches('>').starts_with("==> ");
+        format!("{}{line}", if mark { ">" } else { "" })
+    };
+    let lines: Vec<String> = raw.trim_end_matches('\n').split('\n').map(quote).collect();
+    lines.join("\n")
 }
 
 /// A message as it is shown: one line in the shape of a commit's first
@@ -904,7 +916,7 @@ fn log(store: &Store, a: &Args) -> Result<u8> {
             }
             if a.flag("--full") {
                 out!("==> {}", path.display());
-                out!("{}", m.raw.trim_end_matches('\n'));
+                out!("{}", whole(&m.raw));
                 continue;
             }
             let first = m

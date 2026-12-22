@@ -11,6 +11,9 @@
 - The mail and state folders are made for their owner alone (mode 0700).
   A store an older owl made keeps its mode:
   `chmod 700 ~/.local/share/owlpost ~/.local/state/owlpost`.
+- `owl inbox --full` and `owl log --full` print a line of a message
+  that starts with `==> ` after a `>`, so a body cannot pass for a
+  second message there either.
 - The lanes run on macOS: the watchdog is started without `setsid`
   where there is none, and looked up without `/proc`. `lane start` says
   so when it cannot start one.

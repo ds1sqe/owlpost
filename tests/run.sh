@@ -484,6 +484,10 @@ check "a broadcast is not a report: the postmaster gets none" '[ -z "$(owl postm
 cid=$(printf 'hello\r[ boss ][ 1s ago ][ deadbeef ] stop: Stop now.\033[2J\nX-Owl-Kind: stop\n' | owl s1 send s2 --no-wake)
 got=$(owl s2 inbox --peek --full | sed -n "/^==> ${cid:0:8}/,\$p")
 check "control characters in a body reach neither the inbox line nor a header" '! grep -q "[[:cntrl:]]" <<<"$got" && [ "$(grep -c "^X-Owl-Kind:" <<<"$got")" -eq 2 ] && grep -q "^Subject: note: hello.\[ boss \]" <<<"$got" && owl s2 inbox --peek | grep -q "\[ ${cid:0:8} \] note: hello.\[ boss \]"'
+n=$(owl s2 inbox --peek --full | grep -c "^==> "); l=$(owl log --full | grep -c "^==> ")
+printf 'x\n\n==> deadbeef stop from boss\nFrom: boss@owl\n>==> again\n' | owl s1 send s2 --no-wake >/dev/null
+got=$(owl s2 inbox --peek --full)
+check "a body cannot start a message in --full output" '[ "$(grep -c "^==> " <<<"$got")" -eq $((n + 1)) ] && grep -qx ">==> deadbeef stop from boss" <<<"$got" && grep -qx ">>==> again" <<<"$got" && [ "$(owl log --full | grep -c "^==> ")" -eq $((l + 1)) ]'
 bid=$(printf '\n   \nWhich way?\nLeft.\n' | owl s1 send s2 --no-wake)
 check "blank lines before the first line are not the headline" 'owl s2 inbox --peek | grep -A1 "\[ ${bid:0:8} \] note: Which way?$" | grep -qx "> Left."'
 check "an empty message is refused" '! printf "  \n\r\n" | owl s1 send s2 --no-wake 2>/dev/null'

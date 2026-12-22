@@ -303,7 +303,9 @@ one line.
   -w, --wait   with nothing unread, wait for mail first, as `owl wait` does
                (exit 1 when none came in time; run it again)
   --peek       print without marking anything read
-  --full       the whole file of each message, with every mail header
+  --full       the whole file of each message, with every mail header,
+               below a line `==> <id> <kind> from <sender>`. A line of
+               the file that starts with `==> ` is printed after a `>`
 
 Examples:
   owl inbox
@@ -352,7 +354,8 @@ One line per message:
 
   --task <t>    only that task
   --agent <a>   only messages from or to <a>
-  --full        whole messages instead of one line each
+  --full        the whole file of each message below `==> <the file>`,
+                its lines as `owl inbox --full` prints them
   -f            keep going and print new messages as they arrive
 
 This is the mail. What add-ons report (wake-ups and the like) is in
