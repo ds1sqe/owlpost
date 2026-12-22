@@ -8,6 +8,9 @@
   name no longer reads like an agent without mail.
 - `owl view` names the agents a broadcast reached, and marks who has
   read it and who has not.
+- `owl view` shows answers as a tree below what they answer, folded into
+  one row except in the talk that goes on. A click on the row unfolds
+  them, `f` those of the whole room.
 
 ## 0.4.0 (2026-12-22)
 - `owl view`: the mail as chat rooms in a terminal, for you to read

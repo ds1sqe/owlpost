@@ -272,7 +272,56 @@ pub struct Room {
     pub last: u64,
 }
 
+/// A post and what was said in answer to it: where each post is in the
+/// list of all posts, and how many answers deep it is. The first, at 0,
+/// answers none of the room's.
+pub type Thread = Vec<(usize, usize)>;
+
 impl Room {
+    /// The posts as threads: each answer below what it answers, several to
+    /// one post in the order they were sent. The thread with the newest
+    /// post is the last.
+    pub fn threads(&self, posts: &[Post]) -> Vec<Thread> {
+        let at: HashMap<&str, usize> = self
+            .posts
+            .iter()
+            .map(|index| (posts[*index].id.as_str(), *index))
+            .collect();
+        let asked = |index: usize| {
+            let re = posts[index].re.as_str();
+            at.get(re).copied().filter(|_| !re.is_empty())
+        };
+        let mut answers: HashMap<usize, Vec<usize>> = HashMap::new();
+        for index in &self.posts {
+            if let Some(asked) = asked(*index) {
+                answers.entry(asked).or_default().push(*index);
+            }
+        }
+        // What answers nothing here begins a thread. Then every post is
+        // tried: a file may say anything, and of posts that answer each
+        // other in a circle the oldest has to begin one.
+        let begin = self.posts.iter().filter(|index| asked(**index).is_none());
+        let mut placed: HashSet<usize> = HashSet::new();
+        let mut threads: Vec<Thread> = Vec::new();
+        for first in begin.chain(&self.posts) {
+            let mut thread = Thread::new();
+            let mut next = vec![(*first, 0)];
+            while let Some((index, depth)) = next.pop() {
+                if !placed.insert(index) {
+                    continue;
+                }
+                thread.push((index, depth));
+                let below = answers.get(&index).into_iter().flatten().rev();
+                next.extend(below.map(|answer| (*answer, depth + 1)));
+            }
+            if !thread.is_empty() {
+                threads.push(thread);
+            }
+        }
+        threads.sort_by_key(|thread| thread.iter().map(|(index, _)| *index).max());
+        threads
+    }
+
     /// The topic as it is shown.
     pub fn title(&self) -> &str {
         if self.topic.is_empty() {
@@ -533,6 +582,51 @@ pub mod tests {
             .map(|r| (format!("{} # {}", r.repo, r.title()), r.posts.len()))
             .collect();
         assert_eq!(shown, [("alpha # t".to_string(), 2)]);
+    }
+
+    #[test]
+    fn an_answer_is_below_what_it_answers() {
+        // Each post by its time, and the time of the one it answers.
+        let threads = |posts: &[(u64, u64)]| -> Vec<Vec<(u64, usize)>> {
+            let posts: Vec<Post> = posts
+                .iter()
+                .map(|(at, re)| {
+                    let mut post = post(*at, "a", "b", "t", true);
+                    if *re > 0 {
+                        post.re = self::post(*re, "a", "b", "t", true).id;
+                    }
+                    post
+                })
+                .collect();
+            let room = &rooms(&posts, &Places::default())[0];
+            let threads = room.threads(&posts).into_iter();
+            threads
+                .map(|t| {
+                    t.into_iter()
+                        .map(|(i, depth)| (posts[i].at, depth))
+                        .collect()
+                })
+                .collect()
+        };
+        // Two answers to 10, one of them answered in turn. The thread of
+        // the newest post is the last, though 20 began later. 40 answers
+        // a message the room does not have.
+        assert_eq!(
+            threads(&[(10, 0), (20, 0), (30, 10), (40, 99), (50, 10), (60, 30)]),
+            [
+                vec![(20, 0)],
+                vec![(40, 0)],
+                vec![(10, 0), (30, 1), (60, 2), (50, 1)],
+            ]
+        );
+        // Posts that answer themselves or each other are still shown, once.
+        assert_eq!(
+            threads(&[(10, 10), (20, 30), (30, 20)]),
+            [vec![(10, 0)], vec![(20, 0), (30, 1)]]
+        );
+        // No chain is too long to follow.
+        let chain: Vec<(u64, u64)> = (1..=50_000).map(|at| (at, at - 1)).collect();
+        assert_eq!(threads(&chain)[0].last(), Some(&(50_000, 49_999)));
     }
 
     #[test]

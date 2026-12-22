@@ -12,12 +12,15 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use std::collections::HashMap;
 
-use super::rooms::{Post, Room};
+use super::rooms::{Post, Room, Thread};
 use crate::util;
 
 /// What a clock takes at the start of a post's first row; the rows below
 /// it are indented as far.
 const INDENT: usize = 6;
+
+/// What an answer is indented by, below what it answers.
+const STEP: usize = 3;
 
 /// One of the open room's people, as the store knows it now.
 pub struct Person {
@@ -44,8 +47,14 @@ pub struct Scene<'a> {
     /// The room that is open: its place in `rooms`.
     pub open: usize,
     pub people: &'a [Person],
-    /// Rows scrolled up from the newest post of the open room.
+    /// The threads whose answers are shown, by the id of their first
+    /// post. One that is not here is folded.
+    pub opened: &'a HashMap<String, bool>,
+    /// Rows scrolled up from the end of the open room.
     pub scroll: usize,
+    /// The row of the room that is to be the first in sight, whatever
+    /// `scroll` says: what was clicked stays where it is.
+    pub top: Option<usize>,
     /// Seconds since the epoch.
     pub now: u64,
     /// What local time is ahead of UTC, in seconds.
@@ -60,21 +69,37 @@ pub struct Drawn {
     pub page: usize,
     /// How far up it can be scrolled.
     pub most: usize,
+    /// How far up it is.
+    pub scroll: usize,
     /// Where the list of rooms is on the screen, and the room each of its
     /// rows stands for (`None`: the name of a repository).
     rooms: (Rect, Vec<Option<usize>>),
     /// The same for the newest mail of all rooms.
     latest: (Rect, Vec<Option<usize>>),
+    /// Where the open room is, and for each of its rows that folds a
+    /// thread the first post of that.
+    threads: (Rect, Vec<Option<usize>>),
+}
+
+/// What the row at a place on the screen stands for in a list.
+fn hit((area, rows): &(Rect, Vec<Option<usize>>), column: u16, row: u16) -> Option<usize> {
+    if !area.contains(Position::new(column, row)) {
+        return None;
+    }
+    *rows.get(usize::from(row - area.y))?
 }
 
 impl Drawn {
     /// The room shown at a place on the screen: a row of the list of
     /// rooms, or a line of the latest mail.
     pub fn room_at(&self, column: u16, row: u16) -> Option<usize> {
-        [&self.rooms, &self.latest]
-            .into_iter()
-            .filter(|(area, _)| area.contains(Position::new(column, row)))
-            .find_map(|(area, rooms)| *rooms.get(usize::from(row - area.y))?)
+        hit(&self.rooms, column, row).or_else(|| hit(&self.latest, column, row))
+    }
+
+    /// The thread that a click there folds or unfolds: the place of its
+    /// first post in the list of all posts.
+    pub fn thread_at(&self, column: u16, row: u16) -> Option<usize> {
+        hit(&self.threads, column, row)
     }
 
     /// Whether a place on the screen is in the list of rooms.
@@ -304,9 +329,9 @@ fn reached(post: &Post, room: usize) -> Vec<Vec<Span<'static>>> {
 }
 
 /// A post as the rows of a conversation: when, who to whom, what kind
-/// and whether it was read; whom a broadcast reached; what it answers
-/// (`asked`, when that message is still there); its text.
-pub fn post_rows(post: &Post, asked: Option<&Post>, width: usize, zone: i64) -> Vec<Row<'static>> {
+/// and whether it was read; whom a broadcast reached; the `quote` of what
+/// it answers, if there is one; its text.
+fn post_rows(post: &Post, quote: &str, width: usize, zone: i64) -> Vec<Row<'static>> {
     let margin = || Span::raw(" ".repeat(INDENT));
     let inside = width.saturating_sub(INDENT);
     // The kind and the mark are what the row is read for: a narrow
@@ -325,18 +350,11 @@ pub fn post_rows(post: &Post, asked: Option<&Post>, width: usize, zone: i64) -> 
             rows.push(Row::from_iter([margin()].into_iter().chain(names)));
         }
     }
-    if !post.re.is_empty() {
-        let quote = Style::new()
-            .fg(Color::DarkGray)
-            .add_modifier(Modifier::ITALIC);
-        let asked = match asked {
-            Some(asked) => format!("↳ {}: {}", asked.from, asked.headline()),
-            // The answered message is gone; its id is what is left.
-            None => format!("↳ {}", post.re.get(..8).unwrap_or(&post.re)),
-        };
+    if !quote.is_empty() {
+        let italic = dim().add_modifier(Modifier::ITALIC);
         rows.push(Row::from(vec![
             margin(),
-            Span::styled(cut(&asked, inside), quote),
+            Span::styled(cut(quote, inside), italic),
         ]));
     }
     for line in &post.text {
@@ -348,8 +366,79 @@ pub fn post_rows(post: &Post, asked: Option<&Post>, width: usize, zone: i64) -> 
         let refs = cut(&format!("refs {}", post.refs), inside);
         rows.push(Row::from(vec![margin(), Span::styled(refs, dim())]));
     }
-    rows.push(Row::default());
     rows
+}
+
+/// The lines of a tree, for the level of each of its posts from the top:
+/// what stands before a row above the post, before its first row and
+/// before those below that.
+fn guides(levels: &[usize]) -> Vec<[String; 3]> {
+    // Whether the tree goes on at a level, below the post looked at. A
+    // post is one level below the one before it at most.
+    let mut on = vec![false; levels.iter().max().map_or(0, |most| most + 1)];
+    let mut guides: Vec<[String; 3]> = levels
+        .iter()
+        .rev()
+        .map(|&level| {
+            let bar = |on: bool| if on { "│  " } else { "   " };
+            let row = match level {
+                0 => Default::default(),
+                _ => {
+                    let above: String = on[1..level].iter().map(|on| bar(*on)).collect();
+                    let head = if on[level] { "├─ " } else { "└─ " };
+                    ["│  ", head, bar(on[level])].map(|last| format!("{above}{last}"))
+                }
+            };
+            on[level] = true;
+            on[level + 1..].fill(false);
+            row
+        })
+        .collect();
+    guides.reverse();
+    guides
+}
+
+/// The row below the first post of a thread that folds its answers and
+/// unfolds them. Folded, it says how the talk stands: how many of them
+/// are unread and what the newest says.
+fn fold_row(scene: &Scene, thread: &Thread, open: bool, width: usize) -> Row<'static> {
+    let answers = || thread[1..].iter().map(|(index, _)| *index);
+    let count = match answers().count() {
+        1 => "1 reply".to_string(),
+        n => format!("{n} replies"),
+    };
+    if open {
+        return Row::from(Span::styled(cut(&format!("▾ {count}"), width), dim()));
+    }
+    let newest = &scene.posts[answers().max().expect("a thread that folds has answers")];
+    let unread = match answers().map(|index| scene.posts[index].unread()).sum() {
+        0 => String::new(),
+        n => format!("●{n}  "),
+    };
+    // Of another day than the post above, the clock alone would mislead.
+    let first = scene.posts[thread[0].0].at;
+    let mut when = clock(newest.at, scene.zone);
+    if day(first, scene.zone) != day(newest.at, scene.zone) {
+        when = format!("{} {when}", &day(newest.at, scene.zone)[5..]);
+    }
+    let from = tail(&newest.from, (width / 4).max(10));
+    let mut rest = width;
+    let row: Vec<Span> = [
+        (format!("▸ {count}  "), Style::new().fg(Color::Cyan)),
+        (unread, Style::new().fg(Color::Yellow)),
+        (format!("{when} "), dim()),
+        (format!("{from}  "), bold().fg(hue(&newest.from))),
+        (cut(&newest.kind, 12), kind_style(&newest.kind)),
+        (format!(": {}", newest.headline()), Style::new()),
+    ]
+    .into_iter()
+    .map(|(part, style)| {
+        let part = cut(&part, rest);
+        rest -= cells(&part);
+        Span::styled(part, style)
+    })
+    .collect();
+    Row::from(row)
 }
 
 /// The header in `width` cells: where the mail is gives way first, then
@@ -514,33 +603,67 @@ fn latest_rows(
     (rows, stands_for)
 }
 
-/// The posts of the open room as rows, with a rule where a day begins.
+/// The threads of the open room as rows, with a rule where the day is
+/// another than that of the post above, and for each row the thread it
+/// folds.
 // ponytail: every post of the room is wrapped anew for each frame, so a
 // frame costs as much as the room is long: a quarter of a second for
 // 20,000 posts, one frame a second when nothing is pressed. Keep the rows
 // between frames when rooms of that size have to scroll smoothly.
-fn open_rows(scene: &Scene, room: &Room, width: usize) -> Vec<Row<'static>> {
+fn open_rows(scene: &Scene, room: &Room, width: usize) -> (Vec<Row<'static>>, Vec<Option<usize>>) {
     let by_id: HashMap<&str, &Post> = scene
         .posts
         .iter()
         .map(|post| (post.id.as_str(), post))
         .collect();
-    let mut rows = Vec::new();
+    let (mut rows, mut folds) = (Vec::new(), Vec::new());
     let mut shown: Option<String> = None;
-    for post in room
-        .posts
-        .iter()
-        .filter_map(|index| scene.posts.get(*index))
-    {
-        let date = day(post.at, scene.zone);
-        if shown.as_ref() != Some(&date) {
-            rows.push(Row::from(Span::styled(format!("── {date} ──"), dim())));
-            shown = Some(date);
+    for thread in room.threads(scene.posts) {
+        let first = thread[0].0;
+        let open = scene.opened.get(&scene.posts[first].id) == Some(&true);
+        // The lines of the tree take a quarter of the width at most.
+        // Deeper answers stand below each other.
+        let levels: Vec<usize> = thread
+            .iter()
+            .map(|(_, depth)| (*depth).min(width / (4 * STEP)))
+            .collect();
+        let shows = if open { thread.len() } else { 1 };
+        for (((index, depth), level), [above, head, below]) in
+            thread.iter().zip(&levels).zip(guides(&levels)).take(shows)
+        {
+            let post = &scene.posts[*index];
+            let date = day(post.at, scene.zone);
+            if shown.as_ref() != Some(&date) {
+                let rule = format!("{above}── {date} ──");
+                rows.push(Row::from(Span::styled(rule, dim())));
+                shown = Some(date);
+            }
+            // Where the tree does not show what a post answers, it says so.
+            let quote = match by_id.get(post.re.as_str()) {
+                _ if post.re.is_empty() || (*depth > 0 && level == depth) => String::new(),
+                Some(asked) => format!("↳ {}: {}", asked.from, asked.headline()),
+                // The answered message is gone; its id is what is left.
+                None => format!("↳ {}", post.re.get(..8).unwrap_or(&post.re)),
+            };
+            let inside = width.saturating_sub(level * STEP);
+            for (at, mut row) in post_rows(post, &quote, inside, scene.zone)
+                .into_iter()
+                .enumerate()
+            {
+                let guide = if at == 0 { &head } else { &below };
+                row.spans.insert(0, Span::styled(guide.clone(), dim()));
+                rows.push(row);
+            }
+            if *index == first && thread.len() > 1 {
+                folds.resize(rows.len(), None);
+                folds.push(Some(first));
+                rows.push(fold_row(scene, &thread, open, width));
+            }
         }
-        let asked = by_id.get(post.re.as_str()).copied();
-        rows.extend(post_rows(post, asked, width, scene.zone));
+        rows.push(Row::default());
     }
-    rows
+    folds.resize(rows.len(), None);
+    (rows, folds)
 }
 
 pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
@@ -557,7 +680,7 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
     // No wider than the 80 columns a terminal starts with.
     frame.render_widget(
         Paragraph::new(
-            "q quit  ↑↓/click room  tab repo  PgUp/PgDn/wheel scroll  Home/End first/last",
+            "q quit  ↑↓/click room  tab repo  PgUp/PgDn/wheel scroll  f/click ▸ replies",
         )
         .style(dim()),
         keys,
@@ -621,17 +744,25 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
         pane(frame, open, " owl view ".to_string(), rows);
         return drawn;
     };
-    let rows = open_rows(scene, room, space.width as usize);
+    let (rows, folds) = open_rows(scene, room, space.width as usize);
     let most = rows.len().saturating_sub(page);
-    let scroll = scene.scroll.min(most);
+    let scroll = match scene.top {
+        Some(top) => most.saturating_sub(top),
+        None => scene.scroll.min(most),
+    };
     let title = match scroll {
         0 => format!(" {}  {} posts ", room_name(room), room.posts.len()),
         up => format!(" {}  {} posts  ↑{up} ", room_name(room), room.posts.len()),
     };
     let rows = rows.into_iter().skip(most - scroll).take(page).collect();
     pane(frame, open, title, rows);
-    drawn.most = most;
-    drawn
+    let folds = folds.into_iter().skip(most - scroll).take(page).collect();
+    Drawn {
+        most,
+        scroll,
+        threads: (space, folds),
+        ..drawn
+    }
 }
 
 #[cfg(test)]
@@ -829,6 +960,11 @@ mod tests {
         (posts, places, people)
     }
 
+    /// Every thread open.
+    fn all_open(posts: &[Post]) -> HashMap<String, bool> {
+        posts.iter().map(|post| (post.id.clone(), true)).collect()
+    }
+
     fn scene<'a>(
         posts: &'a [Post],
         rooms: &'a [Room],
@@ -842,7 +978,9 @@ mod tests {
             rooms,
             open,
             people,
+            opened: Box::leak(Box::new(all_open(posts))),
             scroll: 0,
+            top: None,
             now: 1_797_840_000 + 2500,
             zone: 9 * 3600,
         }
@@ -870,10 +1008,11 @@ mod tests {
             "○ atlas-auth-login",
             // A post: local time, who to whom, the kind, read or not.
             "17:25 atlas-auth-login → atlas-master  question ✓",
-            "17:41 atlas-master → atlas-auth-login  fix ●",
-            "↳ atlas-auth-login: The session table has no column for the device.",
-            "Add the column in this lane: migration 0007.",
-            "refs file:migrations/0007_device.sql",
+            // An answer is below what it answers, in a tree that folds.
+            "│▾ 1 reply ",
+            "│└─ 17:41 atlas-master → atlas-auth-login  fix ●",
+            "│         Add the column in this lane: migration 0007.",
+            "│         refs file:migrations/0007_device.sql",
             "    limit = Limit::per_minute(5)",
             "── 2026-12-21 ──",
             // The newest mail of all rooms, below.
@@ -900,8 +1039,127 @@ mod tests {
             None
         );
         assert!(drawn.in_rooms(4, row_of("│  port")) && !drawn.in_rooms(60, 5));
+        // So does one on the row that folds a thread; no other row does.
+        assert_eq!(
+            drawn.thread_at(60, row_of("▾ 1 reply")),
+            Some(rooms[open].posts[0])
+        );
+        assert_eq!(drawn.thread_at(4, row_of("▾ 1 reply")), None);
+        assert_eq!(drawn.thread_at(60, row_of("▾ 1 reply") + 1), None);
         // A name has one color, wherever it stands.
         assert_eq!(hue("atlas-master"), hue("atlas-master"));
+    }
+
+    /// The open room's rows as text: no frame, no other pane.
+    fn room_text(scene: &Scene, width: usize) -> (Vec<String>, Vec<Option<usize>>) {
+        let (rows, folds) = open_rows(scene, &scene.rooms[scene.open], width);
+        let text = rows
+            .iter()
+            .map(|row| row.to_string().trim_end().to_string());
+        (text.collect(), folds)
+    }
+
+    #[test]
+    fn answers_are_a_tree_that_folds() {
+        let t0 = 1_797_840_000; // 2026-12-21T08:00:00Z
+        let said = |at: u64, from: &str, to: &str, re: u64, read: bool| {
+            let mut said = post(t0 + at, from, to, "t", read);
+            said.text = vec![format!("at {at}")];
+            if re > 0 {
+                said.re = post(t0 + re, "", "", "", true).id;
+            }
+            said
+        };
+        let day = 86_400;
+        let posts = vec![
+            said(60, "a", "b", 0, true),
+            said(120, "b", "a", 60, true),
+            said(180, "a", "b", 120, true),
+            // Answers a message that is no more.
+            said(240, "c", "a", 1, true),
+            said(day, "b", "a", 60, false),
+        ];
+        let places = Places::default();
+        let rooms = rooms::rooms(&posts, &places);
+        let mut scene = scene(&posts, &rooms, &[], 0);
+        scene.zone = 0;
+        let (rows, folds) = room_text(&scene, 60);
+        assert_eq!(
+            rows,
+            [
+                "── 2026-12-21 ──",
+                "08:04 c → a  note ✓",
+                "      ↳ 17978400",
+                "      at 240",
+                "",
+                "08:01 a → b  note ✓",
+                "      at 60",
+                "▾ 3 replies",
+                "├─ 08:02 b → a  note ✓",
+                "│        at 120",
+                "│  └─ 08:03 a → b  note ✓",
+                "│           at 180",
+                "│  ── 2026-12-22 ──",
+                "└─ 08:00 b → a  note ●",
+                "         at 86400",
+                "",
+            ]
+        );
+        let folding: Vec<usize> = (0..folds.len()).filter(|at| folds[*at].is_some()).collect();
+        assert_eq!(
+            (folding, folds[7], folds.len()),
+            (vec![7], Some(0), rows.len())
+        );
+        // Folded, the thread is its first post and how the talk stands:
+        // what is unread, and the newest, with its day when that is another.
+        let none = HashMap::new();
+        scene.opened = &none;
+        let (rows, folds) = room_text(&scene, 60);
+        assert_eq!(
+            rows[5..],
+            [
+                "08:01 a → b  note ✓",
+                "      at 60",
+                "▸ 3 replies  ●1  12-22 08:00 b  note: at 86400",
+                "",
+            ]
+        );
+        assert_eq!(folds[7], Some(0));
+        assert_eq!(room_text(&scene, 20).0[7], "▸ 3 replies  ●1  12-");
+        // Where there is no room for the tree, an answer is quoted again.
+        let open = all_open(&posts);
+        scene.opened = &open;
+        let rows = room_text(&scene, 23).0;
+        for part in ["├─ 08:03 a → b  note ✓", "│        ↳ b: at 120"] {
+            assert!(rows.iter().any(|row| row == part), "no {part} in {rows:#?}");
+        }
+    }
+
+    #[test]
+    fn what_was_clicked_stays_where_it_is() {
+        let (posts, places, people) = talk();
+        let rooms = rooms::rooms(&posts, &places);
+        let open = rooms.iter().position(|room| room.topic == "login").unwrap();
+        let none = HashMap::new();
+        let mut scene = scene(&posts, &rooms, &people, open);
+        scene.opened = &none;
+        scene.scroll = usize::MAX;
+        let row_of = |scene: &Scene, part: &str| {
+            let (buffer, drawn) = paint(scene, 100, 20);
+            let rows = text(&buffer);
+            let at = rows.iter().position(|row| row.contains(part));
+            (at.expect(part), drawn)
+        };
+        let (at, drawn) = row_of(&scene, "▸ 1 reply");
+        let first = drawn.thread_at(60, at as u16).unwrap();
+        // As the viewer does for a click: it opens, and the rows above it
+        // have not moved, though there are more below.
+        let opened = HashMap::from([(posts[first].id.clone(), true)]);
+        scene.opened = &opened;
+        scene.top = Some(drawn.most - drawn.scroll);
+        let (now, more) = row_of(&scene, "▾ 1 reply");
+        assert_eq!(now, at);
+        assert!(more.most > drawn.most && more.scroll > drawn.scroll);
     }
 
     #[test]
@@ -912,7 +1170,7 @@ mod tests {
             .to_vec();
         cast.copies[1].1 = Some(1_797_840_100);
         let shown = |post: &Post, width| -> Vec<String> {
-            let rows = post_rows(post, None, width, 0);
+            let rows = post_rows(post, "", width, 0);
             rows.iter().map(|row| row.to_string()).collect()
         };
         assert_eq!(
@@ -946,13 +1204,13 @@ mod tests {
         let open = rooms.iter().position(|room| room.topic == "login").unwrap();
         let mut scene = scene(&posts, &rooms, &people, open);
         let (buffer, drawn) = paint(&scene, 80, 16);
-        assert!(drawn.most > 0 && text(&buffer).join("\n").contains("migration 0007"));
+        assert!(drawn.most > 0 && text(&buffer).join("\n").contains("0007_device.sql"));
         // Scrolled as far as it goes, the first post is in sight and the
         // newest is not.
         scene.scroll = usize::MAX;
         let screen = text(&paint(&scene, 80, 16).0).join("\n");
         assert!(
-            screen.contains("hello") && !screen.contains("migration 0007"),
+            screen.contains("hello") && !screen.contains("0007_device.sql"),
             "{screen}"
         );
         assert!(screen.contains(&format!("↑{}", drawn.most)), "{screen}");
@@ -1007,10 +1265,10 @@ mod tests {
         for part in [
             // The header keeps its clock and the keys their last word.
             "live 17:41:40",
-            "Home/End first/last",
+            "f/click ▸ replies",
             // A post keeps its kind and its mark; the names lose their start.
             "17:40 …iew-auth-login → …at-view-master  blocked ✓│",
-            "17:41 …feat-view-master → …-view-auth-login  fix ●│",
+            "└─ 17:41 …at-view-master → …view-auth-login  fix ●│",
             // The people are told apart by the end of their names, and
             // those the pane has no row for are counted.
             "○ …worker-1",

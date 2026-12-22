@@ -550,7 +550,14 @@ sleep 1.1; owl atlas-lead send atlas-w1 fix --task login -m "Use 4702 after all.
 shows "fix: Use 4702 after all"; shot=$(screen)
 check "mail to another room puts that room first and leaves the open one open" 'grep -q "^ owlpost   atlas # general " <<<"$shot" && [ "$(grep -oE "│  login |│▸ general" <<<"$shot" | head -1)" = "│  login " ]'
 tmux send-keys -t "=$vs:" Up; shows "atlas-lead → atlas-w1  fix ●"; shot=$(screen)
-check "a room reads as a conversation: who to whom, the kind, read or not, what it answers" 'grep -q "atlas-lead → atlas-w1  question ✓" <<<"$shot" && grep -q "atlas-w1 → atlas-lead  answer ●" <<<"$shot" && grep -q "↳ atlas-lead: Which port?" <<<"$shot" && grep -q "      Take 4701\." <<<"$shot"'
+check "a room reads as a conversation: who to whom, the kind, read or not, how a talk stands" 'grep -q "atlas-lead → atlas-w1  question ✓" <<<"$shot" && grep -q "▸ 1 reply  ●1 .* atlas-w1  answer: Take 4701\." <<<"$shot" && ! grep -q "atlas-w1 → atlas-lead" <<<"$shot"'
+# A click, as a terminal reports one: the button, the column and the row,
+# counted from 1.
+press() { tmux send-keys -t "=$vs:" -l $'\033'"[<0;$1;$2M"; tmux send-keys -t "=$vs:" -l $'\033'"[<0;$1;$2m"; }
+press 60 "$(grep -n "▸ 1 reply" <<<"$shot" | cut -d: -f1)"; shows "▾ 1 reply"; shot=$(screen)
+check "a click unfolds an answer below what it answers" 'grep -q "└─ .* atlas-w1 → atlas-lead  answer ●" <<<"$shot" && grep -q "         Take 4701\." <<<"$shot"'
+tmux send-keys -t "=$vs:" f; shows "▸ 1 reply"
+check "f folds the answers of the room again" 'screen | grep -q "▸ 1 reply" && ! screen | grep -q "▾"'
 # The worker has no folder and writes to an agent that has no repository:
 # only its lead says where that belongs.
 owl atlas-w1 send passer --task login -m "Back at one." --no-wake >/dev/null
@@ -558,11 +565,10 @@ shows "Back at one"
 check "mail that comes in while it runs appears by itself, in its sender's lead's repository" 'screen | grep -q "atlas-w1 → passer  note ●" && screen | grep -q "      Back at one\." && ! screen | grep -q "no repository"'
 owl atlas-w1 inbox >/dev/null; shows "fix ✓"
 check "and is marked read when its recipient reads it" 'screen | grep -q "atlas-lead → atlas-w1  fix ✓"'
-# A click, as a terminal reports one: the button, the column and the row,
-# counted from 1. The fifth row is the second room of the list. Then the
-# wheel over the open room, a key, and two looks at the store.
+# The fifth row is the second room of the list. Then the wheel over the
+# open room, a key, and two looks at the store.
 before=$(snap)
-tmux send-keys -t "=$vs:" -l $'\033[<0;5;5M'; tmux send-keys -t "=$vs:" -l $'\033[<0;5;5m'; shows "▸ general"
+press 5 5; shows "▸ general"
 check "a click on a room opens it" 'screen | grep -q "^ owlpost   atlas # general " && screen | grep -q "▸ general" && screen | grep -q "│  login "'
 tmux send-keys -t "=$vs:" -l $'\033[<64;60;8M'; tmux send-keys -t "=$vs:" PageUp; sleep 2.5
 check "the viewer changes nothing in the store: not when it opens, not for a key, a click or the wheel" '[ "$opened" = "$first" ] && [ "$(snap)" = "$before" ]'

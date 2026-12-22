@@ -47,8 +47,13 @@ Shows the mail as chat rooms, for you to read along: a room for each
 repository and topic, the newest first. A topic is the task a message is
 about; mail about none is the repository's `general` room. A post says when
 it was sent, who wrote to whom, what kind it is and whether it was read
-(✓ read, ● not yet), then what it answers and its text. Under a broadcast
-are the agents it reached, each with its mark.
+(✓ read, ● not yet), then its text. Under a broadcast are the agents it
+reached, each with its mark.
+
+Answers are a tree below what they answer, folded into one row: how many
+there are, how many of them are unread (●2) and what the newest says. The
+talk with the newest post is open, and is the last of the room. An answer
+says what it answers when that is in another room, or gone.
 
 On the left are the rooms and the people of the open one: ● is an agent that
 listens now, ○ one that does not, with its unread mail and when it last
@@ -60,10 +65,12 @@ It only reads. Nothing is marked read, and no agent is woken.
   tab, shift-tab     the next repository, the one before
   PgUp PgDn          scroll the open room
   Home End           its first post, its latest
+  f                  unfold all its answers, or fold them
   q, esc             quit
 
 The mouse does the same: a click on a room opens it, and so does a click on
-a line of the latest mail; the wheel scrolls the open room, or over the
+a line of the latest mail; one on a ▸ row unfolds the answers of that post
+alone, one on ▾ folds them; the wheel scrolls the open room, or over the
 list goes from room to room. While owl view runs, the terminal selects text
 with shift held down.
 
@@ -246,6 +253,10 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
     // The open room, by what it is: the list moves as mail comes in.
     let mut open: Option<(String, String)> = None;
     let (mut at, mut scroll, mut drawn) = (0usize, 0usize, Drawn::default());
+    // The threads that were opened or folded, by the id of their first
+    // post, and the row of the room to keep in its place when one was.
+    let mut opened: HashMap<String, bool> = HashMap::new();
+    let mut top: Option<usize> = None;
     // Whether the screen is behind what there is to show. It is painted
     // only then: a frame costs as much as the open room is long.
     let mut stale = true;
@@ -285,6 +296,13 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                     0
                 }
             };
+            // The talk that goes on is open. It stays so when another one
+            // gets newer mail: nothing folds while it is read.
+            let threads = rooms.get(at).map(|room| room.threads(&mail.posts));
+            if let Some(newest) = threads.as_ref().and_then(|threads| threads.last()) {
+                let id = &mail.posts[newest[0].0].id;
+                opened.entry(id.clone()).or_insert(true);
+            }
             let people = rooms
                 .get(at)
                 .map(|room| people(store, room, &mail, &known))
@@ -296,12 +314,14 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                 rooms: &rooms,
                 open: at,
                 people: &people,
+                opened: &opened,
                 scroll,
+                top: top.take(),
                 now: util::now(),
                 zone,
             };
             terminal.draw(|frame| drawn = ui::draw(frame, &scene))?;
-            scroll = scroll.min(drawn.most);
+            scroll = drawn.scroll;
         }
 
         if !event::poll(Duration::from_millis(100))? {
@@ -350,12 +370,30 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                     scroll = 0;
                     None
                 }
+                // All threads of the room; one of them is for the mouse.
+                KeyCode::Char('f') => {
+                    let threads = rooms.get(at).map(|room| room.threads(&mail.posts));
+                    let ids: Vec<&String> = threads
+                        .iter()
+                        .flatten()
+                        .filter(|thread| thread.len() > 1)
+                        .map(|thread| &mail.posts[thread[0].0].id)
+                        .collect();
+                    let open = ids.iter().any(|id| opened.get(*id) != Some(&true));
+                    opened.extend(ids.into_iter().map(|id| (id.clone(), open)));
+                    None
+                }
                 _ => continue,
             },
             Event::Mouse(mouse) => {
                 let over_rooms = drawn.in_rooms(mouse.column, mouse.row);
                 match mouse.kind {
                     MouseEventKind::Down(MouseButton::Left) => {
+                        if let Some(first) = drawn.thread_at(mouse.column, mouse.row) {
+                            let open = opened.entry(mail.posts[first].id.clone()).or_default();
+                            *open = !*open;
+                            top = Some(drawn.most - drawn.scroll);
+                        }
                         drawn.room_at(mouse.column, mouse.row)
                     }
                     MouseEventKind::ScrollUp if over_rooms => Some(above),
