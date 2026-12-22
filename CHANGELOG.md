@@ -1,14 +1,14 @@
 # Changelog
 
-## 0.8.0-rc.0 (2026-12-22)
-To try before 0.8.0; `cargo install owlpost` still installs 0.7.0.
-
+## 0.8.0 (2026-12-22)
 - Remotes: `owl remote add box` once, and `owl view` shows the mail of
   the owl on `box` below your own, through ssh and for reading only.
   `owl view box` shows it alone, `owl view --local` leaves it out. A
   remote that does not answer is named with since when, and its mail as
   it was stays in sight. Both machines need this version. New words, so
   no longer names for agents: `remote` and `serve`.
+- `o` in `owl view` says why nothing is listed: `srv: nobody online, last
+  heard 7h ago`.
 
 ## 0.7.0 (2026-12-22)
 - `o` in `owl view` shows only what is online: the rooms where two of
