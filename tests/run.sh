@@ -734,6 +734,36 @@ check "what keeps a remote from working is said with what helps, and nothing sta
 near remote add box >/dev/null 2>&1; rc=$?; near remote add x -- -oProxyCommand=x >/dev/null 2>&1; rc2=$?; near remote add x 'ssh://a;b' >/dev/null 2>&1; rc3=$?; near remote rm x >/dev/null 2>&1; rc4=$?
 check "a name that is taken, an address that is none and an unknown remote exit 2" '[ "$rc$rc2$rc3$rc4" = 2222 ]'
 check "both words are no agent names, and remote has its page" '! A add remote 2>/dev/null && ! A add serve 2>/dev/null && owl help remote | grep -q "^usage: owl remote add" && owl help | grep -q "^  remote "'
+# The viewer with both.
+rview() { tmux new-session -d -s "$rs" -x 120 -y 30 "exec env PATH='$T/ssh:$PATH' OWL_ROOT='$T/nearroot' '$R/target/debug/owl' view $*"; }
+rscreen() { tmux capture-pane -p -t "=$rs:"; }
+rshows() { for _ in $(seq 40); do rscreen | grep -q -- "$1" && return; sleep 0.5; done; return 1; }
+rquit() { tmux send-keys -t "=$rs:" q; for _ in $(seq 20); do tmux has-session -t "=$rs" 2>/dev/null || return 0; sleep 0.25; done; return 1; }
+rview; rshows "│box: boxrepo"; shot=$(rscreen)
+check "view shows the rooms of a remote with those of this machine" 'grep -q "3 agents  2 messages  2 unread" <<<"$shot" && grep -q "│box: boxrepo" <<<"$shot" && grep -q "  ship " <<<"$shot" && grep -q "│no repository" <<<"$shot"'
+owl bob-w1 inbox >/dev/null; owl bob-w1 reply "$bq" -m "Built and green." --no-wake >/dev/null
+rshows "Built and green"; t0=$SECONDS
+check "mail that is written there appears here, under names of its own" 'rscreen | grep -q "box/bob-w1.*Built and green" && rscreen | grep -q "3 messages"'
+far=$(snap)
+# The connection is cut, and there is none for a while; meanwhile a letter
+# is written there and another is read.
+touch "$T/ssh/down"; kill "$(cat "$T/ssh/pid")"
+owl bob inbox >/dev/null; owl bob send bob-w1 --task ship -m "Ship it then." --no-wake >/dev/null
+rshows "box away"; ok1=$?; near remote ls > "$T/ssh/ls"; shot=$(rscreen)
+check "a remote that does not answer is named with since when, and its mail stays" '[ $ok1 -eq 0 ] && grep -q "Built and green" <<<"$shot" && grep -q "  box: ssh does not get there (.*Connection refused)" "$T/ssh/ls"'
+rm "$T/ssh/down"; rshows "Ship it then"; sleep 1.5
+check "it comes back by itself, with nothing lost and nothing twice" 'rscreen | grep -q "4 messages  2 unread" && ! rscreen | grep -q "box away" && diff <(cd "$OWL_ROOT/mail" && find . -type f | sort) <(cd "$T/nearroot/state/remotes/box/mail" && find . -type f | sort)'
+rquit
+rview box; rshows "remote box"; shot=$(rscreen); rquit
+check "view box is box alone" 'grep -q "2 agents  3 messages" <<<"$shot" && ! grep -q "no repository" <<<"$shot"'
+rview --local; rshows "Milk and eggs"; shot=$(rscreen); rquit
+check "view --local is this machine alone" 'grep -q "1 agents  1 messages" <<<"$shot"'
+# A far end that takes the call and never says a word.
+mv "$T/ssh/ssh" "$T/ssh/ssh.real"; printf '#!/bin/sh\nexec sleep 60\n' > "$T/ssh/ssh"; chmod +x "$T/ssh/ssh"
+t0=$(date +%s%N); rview; for _ in $(seq 40); do rscreen | grep -q "Ship it then" && break; sleep 0.05; done; t1=$(date +%s%N)
+tmux send-keys -t "=$rs:" a; rquit; ok1=$?
+check "one that says nothing keeps nobody waiting" '[ $(((t1 - t0) / 1000000)) -lt 2000 ] && [ $ok1 -eq 0 ]'
+mv "$T/ssh/ssh.real" "$T/ssh/ssh"
 # A name that is a path here, and a root of this machine.
 out=$(near remote add other "$T/farroot" 2>&1); n=$(find "$OWL_ROOT/mail" -type f | wc -l | tr -d " ")
 check "another root of this machine is a remote too" 'grep -q "^added other ($T/farroot): 2 agents, $n messages" <<<"$out"'

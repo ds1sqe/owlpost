@@ -71,6 +71,8 @@ pub struct Person {
 pub struct Scene<'a> {
     /// Where the mail is.
     pub store: String,
+    /// What there is to say of the remotes that do not answer.
+    pub away: String,
     pub agents: usize,
     pub posts: &'a [Post],
     pub rooms: &'a [Room],
@@ -518,7 +520,7 @@ fn header_row(scene: &Scene, width: usize) -> Row<'static> {
         scene.posts.len(),
     );
     let live = format!("   live {}", &local(scene.now, scene.zone)[11..19]);
-    let fixed = cells(badge) + cells(&counts) + cells(&live);
+    let fixed = cells(badge) + cells(&counts) + cells(&scene.away) + cells(&live);
     let room = scene.rooms.get(scene.open).map(|room| {
         let name = tail(&room_name(room), width.saturating_sub(fixed + 4).max(8));
         format!("  {name}  ")
@@ -530,7 +532,9 @@ fn header_row(scene: &Scene, width: usize) -> Row<'static> {
     Row::from(vec![
         Span::styled(badge, bold().fg(Color::Black).bg(Color::Yellow)),
         Span::styled(room, bold()),
-        Span::styled(format!("{counts}{store}{live}"), dim()),
+        Span::styled(counts, dim()),
+        Span::styled(scene.away.clone(), Style::new().fg(Color::Yellow)),
+        Span::styled(format!("{store}{live}"), dim()),
     ])
 }
 
@@ -1110,6 +1114,7 @@ mod tests {
     ) -> Scene<'a> {
         Scene {
             store: "~/.local/share/owlpost".into(),
+            away: String::new(),
             agents: 3,
             posts,
             rooms,

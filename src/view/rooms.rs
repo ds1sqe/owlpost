@@ -10,6 +10,8 @@ use crate::util;
 /// One message, once, however many mailboxes hold a copy of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Post {
+    /// The remote it came from; empty for the mail of this machine.
+    pub source: String,
     pub id: String,
     /// When it was sent, in seconds since the epoch.
     pub at: u64,
@@ -109,6 +111,7 @@ fn posts<'a>(letters: impl Iterator<Item = &'a Letter>) -> Vec<Post> {
         }
         at.insert(&m.id, posts.len());
         posts.push(Post {
+            source: String::new(),
             id: m.id.clone(),
             at: letter.at,
             from: plain(&m.from),
@@ -133,6 +136,38 @@ fn posts<'a>(letters: impl Iterator<Item = &'a Letter>) -> Vec<Post> {
         post.copies.sort();
     }
     posts
+}
+
+/// What an agent is called here: `box/bob` when it is the remote box's.
+pub fn name_in(source: &str, name: &str) -> String {
+    // Nobody is nobody everywhere, and `owl` signs for every machine.
+    if source.is_empty() || name.is_empty() || name == "owl" {
+        name.to_string()
+    } else {
+        format!("{source}/{name}")
+    }
+}
+
+/// The posts of several sources as one list, oldest first.
+pub fn merge<'a>(sources: impl Iterator<Item = (&'a str, &'a [Post])>) -> Vec<Post> {
+    let (mut all, mut count): (Vec<Post>, usize) = (Vec::new(), 0);
+    for (source, posts) in sources {
+        count += 1;
+        all.extend(posts.iter().cloned().map(|mut post| {
+            post.source = source.to_string();
+            post.from = name_in(source, &post.from);
+            post.to = name_in(source, &post.to);
+            for (mailbox, _) in &mut post.copies {
+                *mailbox = name_in(source, mailbox);
+            }
+            post
+        }));
+    }
+    // Those of one source are in order already, finer than by the second.
+    if count > 1 {
+        all.sort_by_key(|post| post.at);
+    }
+    all
 }
 
 /// What a record says of an agent that places it in a repository.
@@ -382,7 +417,12 @@ pub fn rooms(posts: &[Post], places: &Places) -> Vec<Room> {
     let mut rooms: Vec<Room> = Vec::new();
     let mut at: HashMap<(String, String), usize> = HashMap::new();
     for (index, post) in posts.iter().enumerate() {
-        let key = (places.of_post(post).to_string(), post.task.clone());
+        // Of a remote, also what is in no repository stays its own.
+        let repo = match (post.source.as_str(), places.of_post(post)) {
+            ("", repo) => repo.to_string(),
+            (source, repo) => format!("{source}: {repo}").trim_end().to_string(),
+        };
+        let key = (repo, post.task.clone());
         let room = *at.entry(key.clone()).or_insert_with(|| {
             rooms.push(Room {
                 repo: key.0,
@@ -421,6 +461,7 @@ pub mod tests {
 
     pub fn post(at: u64, from: &str, to: &str, task: &str, read: bool) -> Post {
         Post {
+            source: String::new(),
             id: format!("{at:08}-0000-4000-8000-000000000000"),
             at,
             from: from.into(),
@@ -440,6 +481,41 @@ pub mod tests {
             lead: lead.into(),
             own: own.map(String::from),
         }
+    }
+
+    #[test]
+    fn the_mail_of_a_remote_has_rooms_and_names_of_its_own() {
+        // The same names, the same repository and topic on both machines.
+        let here = [
+            post(1, "lead", "w1", "ux", true),
+            post(4, "x", "y", "", true),
+        ];
+        let there = [
+            post(2, "lead", "w1", "ux", false),
+            post(3, "owl", "x", "", true),
+        ];
+        let all = merge([("", &here[..]), ("box", &there[..])].into_iter());
+        let places = Places::of(&[
+            agent("w1", "lead", Some("atlas")),
+            agent("box/w1", "box/lead", Some("atlas")),
+        ]);
+        let rooms: Vec<(String, String, Vec<String>)> = rooms(&all, &places)
+            .iter()
+            .map(|room| (room.repo.clone(), room.topic.clone(), room.people(&all)))
+            .collect();
+        let room = |repo: &str, topic: &str, people: &[&str]| {
+            let people = people.iter().map(|name| name.to_string()).collect();
+            (repo.to_string(), topic.to_string(), people)
+        };
+        assert_eq!(
+            rooms,
+            [
+                room("", "", &["x", "y"]),
+                room("box:", "", &["box/x"]),
+                room("box: atlas", "ux", &["box/lead", "box/w1"]),
+                room("atlas", "ux", &["lead", "w1"]),
+            ]
+        );
     }
 
     #[test]

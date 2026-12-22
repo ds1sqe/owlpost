@@ -376,6 +376,50 @@ fn agent(
     Ok(())
 }
 
+/// Keep the copy up to date as long as the remote is there. One at a
+/// time: a second viewer reads the copy the first one keeps.
+#[cfg(feature = "view")]
+pub fn follow(remote: &Remote) {
+    // It waits longer each time in vain: a machine that is off is not
+    // asked all day, and none takes it for an attack.
+    let mut pause = 3;
+    let there = || remote.dir.join("remote").is_file();
+    while there() {
+        let lock = File::options()
+            .create(true)
+            .append(true)
+            .open(remote.dir.join("lock"));
+        if let Ok(lock) = lock
+            && lock.try_lock().is_ok()
+        {
+            let why = match remote.url().map_err(|e| e.to_string()) {
+                Ok(url) => Far::open(&url, &remote.name).and_then(|mut far| {
+                    loop {
+                        if !there() {
+                            return Ok(());
+                        }
+                        far.look(remote)
+                            .map_err(|e| format!("{}: {e}", remote.name))?;
+                        let _ = fs::remove_file(remote.dir.join("error"));
+                        pause = 3;
+                        util::sleep(1);
+                    }
+                }),
+                Err(why) => Err(why),
+            };
+            if let Err(why) = why
+                && there()
+            {
+                let _ = fs::write(remote.dir.join("error"), why + "\n");
+                util::sleep(pause);
+                pause = (pause * 2).min(60);
+                continue;
+            }
+        }
+        util::sleep(3);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{by_letter, serve};

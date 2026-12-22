@@ -54,12 +54,27 @@ const SERVE: &str = "serve";
 mod remote;
 #[cfg(not(feature = "remote"))]
 mod remote {
+    #[cfg(feature = "view")]
+    use crate::{error, store::Store};
+
     pub const ABOUT: &str = "";
     const WITHOUT: &str =
         "this owl was built without remotes; `cargo install owlpost` builds it with them";
     pub fn run(_: &[String]) -> u8 {
         eprintln!("owl: {WITHOUT}");
         1
+    }
+    #[cfg(feature = "view")]
+    pub fn copies(_: &Store, one: Option<&str>) -> error::Result<Vec<(String, Store)>> {
+        one.map_or(Ok(Vec::new()), |_| {
+            Err(error::Error::Failed(WITHOUT.into()))
+        })
+    }
+    #[cfg(feature = "view")]
+    pub use copies as follow;
+    #[cfg(feature = "view")]
+    pub fn away(_: &Store) -> Option<u64> {
+        None
     }
 }
 

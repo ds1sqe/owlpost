@@ -29,7 +29,7 @@ use crate::error::{Error, Result};
 use crate::help::{Command, page};
 use crate::store::{self, Store};
 use crate::{out, util};
-use rooms::{Agent, Mail, Places, Room};
+use rooms::{Agent, Mail, Places, Post, Room};
 use ui::{Drawn, Edge, Filter, Person, Place, Scene, Sizes};
 
 /// What the mail's front page says about the viewer.
@@ -41,7 +41,7 @@ For you
 
 const VIEW: Command = Command {
     name: "view",
-    usage: "owl view",
+    usage: "owl view [<remote> | --local]",
     detail: "\
 Shows the mail as chat rooms, for you to read along: a room for each
 repository and topic, the newest first. A topic is the task a message is
@@ -94,8 +94,14 @@ below it, the message is in that of whom it was sent to; where that is as
 open, the first of them by name says where. A time is when the message
 arrived, on the local clock as it stood when owl view started.
 
-Example:
-  owl view",
+The rooms of each remote (`owl help remote`) are shown too: its repositories
+as `box: atlas`, its agents as `box/bob`. One that does not answer is named at
+the top, with since when; its mail as it was then stays. <remote> shows that
+one alone, --local only what is on this machine.
+
+Examples:
+  owl view
+  owl view box",
 };
 
 /// `owl view ...`: `argv` starts after the command; the global options,
@@ -120,14 +126,35 @@ fn command(argv: &[String]) -> Result<()> {
         out!("{}", page(&VIEW));
         return Ok(());
     }
-    let args = Args::parse(argv, &[], &[])?;
-    args.at_most(0)
+    let args = Args::parse(argv, &[], &["--local"])
+        .map_err(|e| Error::Syntax(format!("{e}\nusage: {}", VIEW.usage)))?;
+    args.at_most(usize::from(!args.flag("--local")))
         .map_err(|e| Error::Syntax(format!("{e}\nusage: {}", VIEW.usage)))?;
     let store = Ctx::new(&args).store;
+    let alone = args.pos.first().map(String::as_str);
+    if let Some(name) = alone {
+        crate::remote::copies(&store, Some(name))?;
+    }
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
         return Err(Error::Usage(
             "it draws in a terminal. For text, one line a message: `owl log`".into(),
         ));
+    }
+    let source = |(name, store)| Source {
+        name,
+        store,
+        mail: Mail::default(),
+    };
+    let mut sources = Vec::new();
+    if !args.flag("--local") {
+        sources.extend(
+            crate::remote::follow(&store, alone)?
+                .into_iter()
+                .map(source),
+        );
+    }
+    if alone.is_none() {
+        sources.insert(0, source((String::new(), store)));
     }
     // Told to end, it leaves the terminal as it found it. Told again
     // before it has, it ends at once: it may be stuck on a folder or a
@@ -156,7 +183,7 @@ fn command(argv: &[String]) -> Result<()> {
     }));
     // Without the mouse the keys still do everything.
     let _ = execute!(io::stdout(), EnableMouseCapture);
-    let watched = watch(&mut terminal, &store, &ended);
+    let watched = watch(&mut terminal, sources, &ended);
     let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
     watched
@@ -182,51 +209,74 @@ fn zone() -> i64 {
     }
 }
 
-/// The agents of a store with what places each in a repository.
+/// Mail that is shown: that of this machine, or the copy of a remote's.
+struct Source {
+    /// Empty for this machine.
+    name: String,
+    store: Store,
+    mail: Mail,
+}
+
+/// The store an agent is in and what it is called there, by what it is
+/// called here.
+fn home<'a>(sources: &'a [Source], name: &'a str) -> Option<(&'a Store, &'a str)> {
+    let (source, bare) = name.split_once('/').unwrap_or(("", name));
+    let source = sources.iter().find(|s| s.name == source)?;
+    Some((&source.store, bare))
+}
+
+/// The agents of a source with what places each in a repository.
 /// `folders` remembers what git said of each folder, so it is not asked
 /// for every agent and every look.
-fn agents(store: &Store, folders: &mut HashMap<String, Option<String>>) -> Vec<Agent> {
+fn agents(source: &Source, folders: &mut HashMap<String, Option<String>>) -> Vec<Agent> {
+    let store = &source.store;
+    let here = |name: &str| rooms::name_in(&source.name, name);
     store
         .agents()
         .into_iter()
         .map(|name| {
             let record = store.record(&name);
             let cwd = store::kv(&record, "cwd").to_string();
-            let own = folders
-                .entry(cwd)
-                .or_insert_with_key(|cwd| repository(cwd))
-                .clone();
+            // The folders of a remote are over there, and so was git asked.
+            let own = if source.name.is_empty() {
+                folders
+                    .entry(cwd)
+                    .or_insert_with_key(|cwd| repository(cwd))
+                    .clone()
+            } else {
+                Some(store::kv(&record, "repo").to_string()).filter(|repo| !repo.is_empty())
+            };
             Agent {
-                lead: store::kv(&record, "lead").to_string(),
-                name,
+                lead: here(store::kv(&record, "lead")),
+                name: here(&name),
                 own,
             }
         })
         .collect()
 }
 
-/// The people of a room as the store knows them now, those who are `here`
-/// first. A name on a message is whatever its file says, so only an agent
-/// of the store is looked up.
+/// The people of a room as their stores know them now, those who are
+/// `here` first. A name on a message is whatever its file says, so only an
+/// agent of a store is looked up.
 fn people(
-    store: &Store,
+    sources: &[Source],
     room: &Room,
-    mail: &Mail,
+    posts: &[Post],
     known: &[Agent],
     here: &HashSet<String>,
 ) -> Vec<Person> {
-    let mut names = room.people(&mail.posts);
+    let mut names = room.people(posts);
     names.sort_by_key(|name| !here.contains(name));
     names
         .into_iter()
         .map(|name| {
-            let unread = mail
-                .posts
+            let unread = posts
                 .iter()
                 .flat_map(|post| &post.copies)
                 .filter(|(mailbox, read)| *mailbox == name && read.is_none())
                 .count();
-            if !known.iter().any(|agent| agent.name == name) {
+            let agent = known.iter().any(|agent| agent.name == name);
+            let Some((store, bare)) = home(sources, &name).filter(|_| agent) else {
                 return Person {
                     name,
                     listening: false,
@@ -234,11 +284,11 @@ fn people(
                     unread,
                     gone: "unknown".into(),
                 };
-            }
-            let state = store.get(&name, "state");
+            };
+            let state = store.get(bare, "state");
             Person {
-                listening: store.listening(&name),
-                seen: Some(store.last_beat(&name)).filter(|beat| *beat > 0),
+                listening: store.listening(bare),
+                seen: Some(store.last_beat(bare)).filter(|beat| *beat > 0),
                 unread,
                 gone: Some(state)
                     .filter(|state| matches!(state.as_str(), "stopped" | "failed"))
@@ -258,9 +308,22 @@ fn short(path: &Path) -> String {
     }
 }
 
-fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> Result<()> {
+/// The remotes that do not answer, each with since when.
+fn away(sources: &[Source]) -> String {
+    let remotes = sources.iter().filter(|source| !source.name.is_empty());
+    remotes
+        .filter_map(|source| Some((&source.name, crate::remote::away(&source.store)?)))
+        .map(|(name, ago)| format!("  {name} away {}", util::age(ago)))
+        .collect()
+}
+
+fn watch(
+    terminal: &mut DefaultTerminal,
+    mut sources: Vec<Source>,
+    ended: &AtomicBool,
+) -> Result<()> {
     let zone = zone();
-    let mut mail = Mail::default();
+    let mut posts: Vec<Post> = Vec::new();
     let mut folders = HashMap::new();
     let (mut known, mut rooms): (Vec<Agent>, Vec<Room>) = (Vec::new(), Vec::new());
     // Who is here, as `owl ls` has it, and who of them is online: one that
@@ -299,27 +362,41 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
             // The agents are read each time: a new one's first message
             // must land in its repository's room, and a record that
             // changes moves its agent.
-            let agents = agents(store, &mut folders);
-            if mail.refresh(store) || agents != known {
-                known = agents;
-                rooms = rooms::rooms(&mail.posts, &Places::of(&known));
+            let (mut agents_now, mut came) = (Vec::new(), false);
+            for source in &mut sources {
+                agents_now.extend(agents(source, &mut folders));
+                came |= source.mail.refresh(&source.store);
+            }
+            if came || agents_now != known {
+                known = agents_now;
+                let mail = |s| -> (&str, &[Post]) {
+                    let s: &Source = s;
+                    (&s.name, &s.mail.posts)
+                };
+                posts = rooms::merge(sources.iter().map(mail));
+                rooms = rooms::rooms(&posts, &Places::of(&known));
             }
             here = known
                 .iter()
                 .map(|agent| agent.name.clone())
-                .filter(|name| !crate::gone(store, name))
+                .filter(|name| {
+                    home(&sources, name).is_some_and(|(store, name)| !crate::gone(store, name))
+                })
                 .collect();
             online = here
                 .iter()
-                .filter(|name| crate::unseen(store, name) != Some(None))
+                .filter(|name| {
+                    home(&sources, name)
+                        .is_some_and(|(store, name)| crate::unseen(store, name) != Some(None))
+                })
                 .cloned()
                 .collect();
             let now = util::now();
             lists = rooms
                 .iter()
                 .map(|room| {
-                    let recent = !room.quiet(&mail.posts, &here, now);
-                    (recent, room.two(&mail.posts, &online))
+                    let recent = !room.quiet(&posts, &here, now);
+                    (recent, room.two(&posts, &online))
                 })
                 .collect();
             // The clock and the ages have moved on in any case.
@@ -356,22 +433,28 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                 .collect();
             // The talk that goes on is open. It stays so when another one
             // gets newer mail: nothing folds while it is read.
-            let threads = rooms.get(at).map(|room| room.threads(&mail.posts));
+            let threads = rooms.get(at).map(|room| room.threads(&posts));
             if let Some(newest) = threads.as_ref().and_then(|threads| threads.last()) {
-                let id = &mail.posts[newest[0].0].id;
+                let id = &posts[newest[0].0].id;
                 opened.entry(id.clone()).or_insert(true);
             }
             let mut people = rooms
                 .get(at)
-                .map(|room| people(store, room, &mail, &known, &here))
+                .map(|room| people(&sources, room, &posts, &known, &here))
                 .unwrap_or_default();
             if filter == Filter::Online {
                 people.retain(|person| online.contains(&person.name));
             }
             let scene = Scene {
-                store: short(&store.mail),
+                store: sources
+                    .first()
+                    .map_or(String::new(), |source| match source.name.as_str() {
+                        "" => short(&source.store.mail),
+                        name => format!("remote {name}"),
+                    }),
+                away: away(&sources),
                 agents: known.len(),
-                posts: &mail.posts,
+                posts: &posts,
                 rooms: &rooms,
                 shown: &shown,
                 filter,
@@ -455,12 +538,12 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                 }
                 // All threads of the room; one of them is for the mouse.
                 KeyCode::Char('f') => {
-                    let threads = rooms.get(at).map(|room| room.threads(&mail.posts));
+                    let threads = rooms.get(at).map(|room| room.threads(&posts));
                     let ids: Vec<&String> = threads
                         .iter()
                         .flatten()
                         .filter(|thread| thread.len() > 1)
-                        .map(|thread| &mail.posts[thread[0].0].id)
+                        .map(|thread| &posts[thread[0].0].id)
                         .collect();
                     let open = ids.iter().any(|id| opened.get(*id) != Some(&true));
                     opened.extend(ids.into_iter().map(|id| (id.clone(), open)));
@@ -498,7 +581,7 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                             (edge, (mouse.column, mouse.row), size)
                         });
                         if let Some(first) = drawn.thread_at(mouse.column, mouse.row) {
-                            let open = opened.entry(mail.posts[first].id.clone()).or_default();
+                            let open = opened.entry(posts[first].id.clone()).or_default();
                             *open = !*open;
                             place = drawn.place.clone();
                         }

@@ -139,6 +139,40 @@ struct Remote {
     dir: PathBuf,
 }
 
+/// The copies of the remotes, or of that one alone, by name.
+#[cfg(feature = "view")]
+pub fn copies(store: &Store, one: Option<&str>) -> Result<Vec<(String, Store)>> {
+    let remotes = match one {
+        Some(name) => vec![named(store, name)?],
+        None => all(store),
+    };
+    Ok(remotes
+        .into_iter()
+        .map(|remote| (remote.name.clone(), remote.copy()))
+        .collect())
+}
+
+/// The same, and each is brought up to date from now on, on a thread of
+/// its own: one that does not answer keeps nobody waiting.
+#[cfg(feature = "view")]
+pub fn follow(store: &Store, one: Option<&str>) -> Result<Vec<(String, Store)>> {
+    let copies = copies(store, one)?;
+    for (name, _) in &copies {
+        let remote = named(store, name)?;
+        thread::spawn(move || link::follow(&remote));
+    }
+    Ok(copies)
+}
+
+/// How long the remote of a copy has not answered, in seconds; `None`
+/// when it does, or when it was forgotten.
+#[cfg(feature = "view")]
+pub fn away(copy: &Store) -> Option<u64> {
+    let dir = copy.state.parent()?;
+    let ago = util::now().saturating_sub(util::mtime_secs(&dir.join("seen")));
+    (ago > 10 && dir.join("remote").is_file()).then_some(ago)
+}
+
 /// The remotes of a store, by name.
 fn all(store: &Store) -> Vec<Remote> {
     let dir = store.state.join("remotes");
