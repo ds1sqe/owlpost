@@ -252,6 +252,7 @@ pub fn start(store: &Store, s: &Start) -> Result<String> {
         re: "",
         task: s.task,
         refs: "",
+        quiet: false,
         body: &body,
     })?;
 
@@ -486,6 +487,7 @@ fn bring_up(
         re: "",
         task: s.task,
         refs: "",
+        quiet: false,
         body: "Transport check: read your inbox; no reply needed.",
     })?;
     // The proof is of the fallback itself, so it is used even while the

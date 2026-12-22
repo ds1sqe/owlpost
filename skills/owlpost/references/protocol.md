@@ -71,6 +71,7 @@ X-Owl-Protocol: 4
 X-Owl-Kind: <kind>
 X-Owl-Task: <task>                      absent for talk outside a task
 X-Owl-Refs: plan:<name>, file:<path>:<line>, msg:<id>, commit:<hash>
+X-Owl-Quiet: yes                        only on quiet mail; see Delivery
 MIME-Version: 1.0
 Content-Type: text/plain; charset=utf-8
 Content-Transfer-Encoding: 8bit
@@ -143,6 +144,12 @@ Delivery is at least once.
   change. A wake-up never needs to be acked.
 - Order is the file name's timestamp; causality is `In-Reply-To` and
   `X-Owl-Refs`.
+- **Quiet mail** wakes nobody, whether its reader listens or not. It lies
+  in `new/`, counts as unread and is read with the next mail that is not
+  quiet; the wake-up for that counts it (`1 new (w1 question 5f5e57b3), 3
+  quiet`). The watchdog neither wakes for it nor reports it. An `ack` and
+  a `hello-ack` are quiet, except the `ack` to a `stop`, which the lead
+  waits for; `--no-wake` makes any other message quiet.
 - Acting twice on `fix`, `rebase` or `stop` must be harmless.
 
 ## Wake-ups

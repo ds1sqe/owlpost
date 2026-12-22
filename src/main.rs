@@ -609,6 +609,14 @@ fn post(ctx: &Ctx, a: &Args, to: &str, kind: Kind, re: Option<&Message>) -> Resu
         .map(|m| m.task.as_str())
         .filter(|t| !t.is_empty())
         .unwrap_or(own_task);
+    // An ack says "will do": it is read in passing. The one to a `stop` is
+    // waited for, before the worktree goes.
+    let quiet = match kind {
+        _ if a.flag("--no-wake") => true,
+        Kind::HelloAck => true,
+        Kind::Ack => re.is_none_or(|m| m.kind != "stop"),
+        _ => false,
+    };
     let id = ctx.store.cast(
         &Outgoing {
             from: me,
@@ -617,12 +625,13 @@ fn post(ctx: &Ctx, a: &Args, to: &str, kind: Kind, re: Option<&Message>) -> Resu
             re: re.map_or("", |m| m.id.as_str()),
             task: a.value("--task").unwrap_or(task),
             refs: a.value("--refs").unwrap_or(""),
+            quiet,
             body: &body,
         },
         &boxes.iter().map(String::as_str).collect::<Vec<_>>(),
     )?;
     out!("{id}");
-    if !a.flag("--no-wake") {
+    if !quiet {
         for to in &boxes {
             // One that listens may have taken it before we look.
             if !ctx.store.is_unread(to, &id) {
@@ -696,8 +705,8 @@ fn wait_limit(ctx: &Ctx, flag: Option<&str>) -> Result<Option<u64>> {
 fn inbox(ctx: &Ctx, a: &Args) -> Result<u8> {
     a.at_most(0)?;
     let me = ctx.my_inbox()?;
-    // -w: with nothing unread, wait for mail first.
-    if (a.flag("-w") || a.flag("--wait")) && ctx.store.unread(me).is_empty() {
+    // -w: with nothing unread that is worth waking for, wait for mail first.
+    if (a.flag("-w") || a.flag("--wait")) && ctx.store.loud(me).is_empty() {
         let code = watch(ctx, Watch::Quietly, wait_limit(ctx, None)?)?;
         if code != 0 {
             return Ok(code);
@@ -798,8 +807,8 @@ enum Watch {
     Quietly,
 }
 
-/// Report new unread mail: one line per batch, each message once. Every
-/// tick writes the watch heartbeat, which is how others know this agent
+/// Report new unread mail: one line per batch, each message once. Quiet
+/// mail alone is no reason for a line; the next one counts it. Every tick writes the watch heartbeat, which is how others know this agent
 /// is listening.
 fn watch(ctx: &Ctx, mode: Watch, timeout: Option<u64>) -> Result<u8> {
     let me = ctx.my_inbox()?;
@@ -810,16 +819,15 @@ fn watch(ctx: &Ctx, mode: Watch, timeout: Option<u64>) -> Result<u8> {
         fs::write(&beat, format!("{}\n", util::now()))?;
         // Unread mail already there at start is reported too, so a
         // re-armed watch catches up.
-        let new: Vec<String> = ctx
-            .store
-            .unread(me)
-            .iter()
-            .filter(|m| told.insert(m.id.clone()))
-            .map(|m| format!("{} {} {}", m.from, m.kind, m.short()))
-            .collect();
+        let unread = ctx.store.unread(me).into_iter();
+        let (quiet, new): (Vec<Message>, Vec<Message>) = unread
+            .filter(|m| !told.contains(&m.id))
+            .partition(Message::quiet);
         if !new.is_empty() {
+            told.extend(new.iter().chain(&quiet).map(|m| m.id.clone()));
             if mode != Watch::Quietly {
-                out!("inbox {me}: {} new ({})", new.len(), new.join(", "));
+                let what = Message::tally(&new, quiet.len());
+                out!("inbox {me}: {} new {what}", new.len());
             }
             if mode != Watch::Forever {
                 fs::write(&beat, "off\n")?; // no longer listening
@@ -890,7 +898,7 @@ fn status(store: &Store, me: Option<(&str, &str)>) -> Result<u8> {
             for other in store.agents() {
                 let unread = store.unread(&other).len();
                 if store.get(&other, "lead") == me
-                    && unread > 0
+                    && !store.loud(&other).is_empty()
                     && store.get(&other, "notify").is_empty()
                     && !store.listening(&other)
                     && !gone_for_good(store, &other)

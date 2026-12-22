@@ -114,6 +114,11 @@ follows after `>`. A reply's kind follows from what
 it answers: a question gets an `answer`; an answer, fix, rebase or stop an
 `ack`; anything else a `note`. Name another kind after the id.
 
+An `ack` is **quiet**: nobody is woken for it, and it is read with the
+next mail (`…, 3 quiet` in the watch's line). Only the `ack` to a `stop`
+is reported at once. Send a note that asks for nothing the same way, with
+`--no-wake`.
+
 If `send` says the recipient was not woken, the message is saved all the
 same. Do not send it again: `owl status <id>` says when it is read.
 
@@ -178,8 +183,7 @@ the first prompt as its argument, finds the Codex thread, waits for
 `hello-ack`, and proves the wake-up with a note that must be read. It
 prints `started <name> … proven` or says what failed; a start that
 failed leaves no mail behind, so starting again is safe. The handshake is
-the start's own business: no `hello-ack` shows up in your inbox (a
-running watch may still report one as it passes).
+the start's own business: no `hello-ack` shows up in your inbox.
 
 When the CLI asks whether to trust the folder, `start` stops and names
 the repository to trust. Start again with `--trust` to accept it in the

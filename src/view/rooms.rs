@@ -683,6 +683,7 @@ pub mod tests {
             re: "",
             task: "ux58",
             refs: "file:a.rs:4",
+            quiet: false,
             body: "Master moved.\n\nRebase onto abc123.",
         };
         let id = store.cast(&message, &["w1", "w2"]).unwrap();

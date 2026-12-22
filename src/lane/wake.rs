@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 
 use super::error::{Error, Result};
 use super::tmux;
-use crate::store::Store;
+use crate::store::{Message, Store};
 use crate::util;
 
 /// An agent's epoch: eight hex digits, new for each incarnation.
@@ -31,14 +31,15 @@ pub fn is_epoch(s: &str) -> bool {
 /// since) and younger than `gap` seconds: the agent reads its whole inbox
 /// when that wake lands.
 ///
-/// `Ok` says what happened: woken, still pending, or nothing unread.
+/// `Ok` says what happened: woken, still pending, or nothing unread that
+/// is worth waking for: quiet mail waits for other mail.
 /// `NotDelivered` means the mail is saved and nothing woke the agent.
 pub fn wake(store: &Store, agent: &str, via: Option<&str>, gap: u64) -> Result<String> {
     if !store.registered(agent) {
         return Err(Error::Usage(format!("unknown agent: {agent}")));
     }
-    if store.unread(agent).is_empty() {
-        return Ok(format!("{agent}: nothing unread"));
+    if store.loud(agent).is_empty() {
+        return Ok(format!("{agent}: nothing unread to wake it for"));
     }
     let outcome = attempt(store, agent, via, gap);
     // The log is where "was it woken, and how" can be looked up later.
@@ -50,18 +51,15 @@ pub fn wake(store: &Store, agent: &str, via: Option<&str>, gap: u64) -> Result<S
 }
 
 fn attempt(store: &Store, agent: &str, via: Option<&str>, gap: u64) -> Result<String> {
-    let unread = store.unread(agent);
+    let (quiet, unread): (Vec<Message>, Vec<Message>) =
+        store.unread(agent).into_iter().partition(Message::quiet);
     let Some(oldest) = unread.first() else {
-        return Ok(format!("{agent}: nothing unread"));
+        return Ok(format!("{agent}: nothing unread to wake it for"));
     };
-    let list: Vec<String> = unread
-        .iter()
-        .map(|m| format!("{} {} {}", m.from, m.kind, m.short()))
-        .collect();
     let line = format!(
-        "OWL: inbox {agent} has {} unread ({})",
+        "OWL: inbox {agent} has {} unread {}",
         unread.len(),
-        list.join(", ")
+        Message::tally(&unread, quiet.len())
     );
     let now = util::now();
     let wake_file = store.state.join("agents").join(agent).join("wake");

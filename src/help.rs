@@ -247,7 +247,12 @@ the command succeeds, even when nobody could be woken: do not send it again,
                  the message it answers; an agent whose .owl/config names a task
                  writes under that task.
   --refs <r>     pointers, comma-separated: plan:auth,file:src/x.rs:12,commit:abc123
-  --no-wake      save only; nobody is told
+  --no-wake      quiet mail: nobody is woken for it, not even one who listens
+
+Quiet mail lies in the mailbox like any other and is read with the next mail
+that wakes its reader: `owl watch` prints no line for it alone, `owl inbox -w`
+goes on waiting. An ack and a hello-ack are quiet by themselves, except the ack
+to a stop. Use --no-wake for a note that asks for nothing.
 
 Examples:
   owl send bob -m \"The build is green.\"
@@ -301,7 +306,7 @@ applies: `re`, for a reply, with who wrote what it answers and that message's
 first line; `refs`; and the rest of the text after `>`. A one-line message is
 one line.
 
-  -w, --wait   with nothing unread, wait for mail first, as `owl wait` does
+  -w, --wait   with nothing unread but quiet mail, wait for mail first, as `owl wait` does
                (exit 1 when none came in time; run it again)
   --peek       print without marking anything read
   --full       the whole file of each message, with every mail header,
@@ -340,7 +345,8 @@ Examples:
         detail: "\
 Prints one line for each batch of new mail, for example
   inbox api-lead: 2 new (w1 question ca9fdd23, w2 done 1bca814c)
-and never exits. Mail that was already unread at the start is reported too, so
+and never exits. Quiet mail (`owl help send`) gets no line of its own; the next
+line counts it: `... 1 new (w1 question 5f5e57b3), 3 quiet`. Mail that was already unread at the start is reported too, so
 a watch that is started again catches up. The line is only a wake-up: read the
 mail with `owl inbox`.
 

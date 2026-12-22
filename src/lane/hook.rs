@@ -285,7 +285,7 @@ pub fn run(store: &Store, root: Option<&Path>) -> Result<u8> {
     // listening ends with it.
     let beat = store.heartbeat(&me);
     let (limit, start) = (util::env_u64("OWL_HOOK_WAIT", WAIT), util::now());
-    while store.unread(&me).is_empty() {
+    while store.loud(&me).is_empty() {
         if util::now() - start >= limit {
             fs::write(&beat, "off\n")?;
             return Ok(0);

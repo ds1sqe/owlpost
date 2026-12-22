@@ -238,6 +238,24 @@ impl Message {
             .map_or("", |(_, v)| v.trim())
     }
 
+    /// It wakes nobody: it is read with the next mail that does.
+    pub fn quiet(&self) -> bool {
+        !self.header("X-Owl-Quiet").is_empty()
+    }
+
+    /// Mail as a wake-up names it: `(w1 question 5f5e57b3), 3 quiet`.
+    pub fn tally(loud: &[Message], quiet: usize) -> String {
+        let loud: Vec<String> = loud
+            .iter()
+            .map(|m| format!("{} {} {}", m.from, m.kind, m.short()))
+            .collect();
+        let quiet = match quiet {
+            0 => String::new(),
+            n => format!(", {n} quiet"),
+        };
+        format!("({}){quiet}", loud.join(", "))
+    }
+
     pub fn body(&self) -> &str {
         self.raw.split_once("\n\n").map_or("", |(_, body)| body)
     }
@@ -265,6 +283,8 @@ pub struct Outgoing<'a> {
     pub task: &'a str,
     /// Comma-separated, e.g. `plan:auth,file:src/x.rs:12`.
     pub refs: &'a str,
+    /// Nobody is to be woken for it.
+    pub quiet: bool,
     pub body: &'a str,
 }
 
@@ -564,6 +584,9 @@ impl Store {
         if !refs.is_empty() {
             text += &format!("X-Owl-Refs: {}\n", refs.replace(',', ", "));
         }
+        if m.quiet {
+            text += "X-Owl-Quiet: yes\n";
+        }
         text += "MIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: 8bit\n\n";
         text += body;
         text += "\n";
@@ -588,6 +611,13 @@ impl Store {
             .into_iter()
             .filter_map(Message::read)
             .collect()
+    }
+
+    /// The unread messages somebody is to be woken for.
+    pub fn loud(&self, agent: &str) -> Vec<Message> {
+        let mut mail = self.unread(agent);
+        mail.retain(|m| !m.quiet());
+        mail
     }
 
     pub fn is_unread(&self, agent: &str, id: &str) -> bool {
@@ -733,6 +763,7 @@ mod tests {
             re: "",
             task: "t1",
             refs: "plan:t1,file:a.rs:4",
+            quiet: false,
             body: "\n  \r\nWhich port?\r\nI would take\u{1b}[2J 4700.\n",
         };
         let id = store.send(&question).unwrap();
@@ -778,6 +809,7 @@ mod tests {
             re: &id,
             task: "",
             refs: "",
+            quiet: false,
             body: "4700",
         };
         store.send(&answer).unwrap();

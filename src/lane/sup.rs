@@ -9,7 +9,7 @@
 //!   recovery from it, goes to a lane's lead as a note from `owl`, a
 //!   lead-less agent's as an alert; that of any other agent that has a lead
 //!   (a subagent, busy between two waits) is only logged.
-//! - mail unread for `OWL_REWAKE` s: wake again, backing off to 600 s plus
+//! - mail unread for `OWL_REWAKE` s, quiet mail apart: wake again, backing off to 600 s plus
 //!   jitter. After two unanswered wakes, one failed wake, or when
 //!   unreachable: the fallback.
 //! - fallback: a Codex agent in a owl-owned pane gets the marker typed;
@@ -305,7 +305,7 @@ impl Sup<'_> {
     }
 
     fn mail(&mut self, agent: &str, now: u64, health: &str) {
-        let unread = self.store.unread(agent);
+        let unread = self.store.loud(agent);
         let Some(oldest) = unread.first() else {
             self.track(agent).attempts = 0;
             return;
@@ -365,7 +365,7 @@ impl Sup<'_> {
     /// lead's to know about once it has waited long while the agent was
     /// not listening: between two waits it is busy, not gone.
     fn stuck(&mut self, agent: &str, now: u64) {
-        let unread = self.store.unread(agent);
+        let unread = self.store.loud(agent);
         let Some(oldest) = unread.first() else {
             return;
         };
@@ -423,6 +423,7 @@ impl Sup<'_> {
             re: "",
             task: &task,
             refs: "",
+            quiet: false,
             body: &body,
         };
         let _ = self.store.send(&note);

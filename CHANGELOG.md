@@ -15,6 +15,11 @@
   that is gone: a lane whose pane goes on printing is alive. `suspect` is
   only logged; a lead is told of `unreachable`, once, and of the recovery
   from it. Without a pane to ask, a Claude worker has 10 minutes, not 2.
+- Mail that asks for nothing is quiet: an `ack`, a `hello-ack` and
+  whatever is sent with `--no-wake` wakes nobody, also not a reader who
+  listens. It is read with the next mail, and the line for that counts
+  it: `inbox lead: 1 new (worker question 5f5e57b3), 3 quiet`. The `ack`
+  to a `stop` is reported at once, as before.
 
 ## 0.5.0 (2026-12-22)
 - `owl log --agent` and `owl ls` take a name pattern, quoted, as

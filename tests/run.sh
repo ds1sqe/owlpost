@@ -34,7 +34,7 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails
 M=$OWL_ROOT/mail; S=$OWL_ROOT/state
 owl agent add lead; owl agent add w1
 check "mail and state are their owner's alone" '[ "$(stat -c %a "$M" "$S" | tr "\n" " ")" = "700 700 " ]'
-send() { local from=$1 to=$2 kind=$3; shift 3; owl --as "$from" send "$to" "$kind" --no-wake "$@"; }
+send() { local from=$1 to=$2 kind=$3; shift 3; owl --as "$from" send "$to" "$kind" "$@" 2> >(grep -vE "was not woken|is listening|has read it" >&2); }
 inbox() { local a=$1; shift; owl --as "$a" inbox --full "$@"; }
 files() { find "$OWL_ROOT/mail/$1/new" "$OWL_ROOT/mail/$1/cur" -type f 2>/dev/null | wc -l; }
 unread() { owl status "$1" | grep -q ": unread$"; }
@@ -114,6 +114,20 @@ inbox lead >/dev/null
 check "read messages are not reported" '[ -z "$(watch lead)" ]'
 owl --as lead wait --timeout 1 >/dev/null; rc=$?
 check "wait with nothing new times out with exit 1" '[ $rc -eq 1 ]'
+
+# #4: quiet mail wakes nobody and is counted by the next line that is due.
+wq=$(send lead w1 rebase --task t1 <<<"master moved"); ws=$(send lead w1 stop --task t1 <<<"stop now"); inbox w1 >/dev/null
+qa=$(owl w1 reply "$wq" -m "Will do."); qn=$(owl w1 send lead -m "By the way." --no-wake)
+check "an ack and a --no-wake message are quiet: a watch started on them says nothing" '[ -z "$(watch lead)" ]'
+owl --as lead inbox -w --peek > "$T/w.out" & wp=$!; sleep 1.3
+check "and inbox -w goes on waiting" 'kill -0 $wp 2>/dev/null && [ ! -s "$T/w.out" ]'
+q3=$(send w1 lead question --task t1 <<<"which one?"); wait $wp
+check "until other mail comes, and then prints all of it, oldest first" '[ "$(grep -oE "Will do|By the way|which one" "$T/w.out" | tr "\n" ",")" = "Will do,By the way,which one," ]'
+check "the line for that mail counts the quiet mail" '[ "$(watch lead)" = "inbox lead: 1 new (w1 question ${q3:0:8}), 2 quiet" ]'
+check "status and ls count quiet mail as unread" 'owl lead status | grep -q "^unread  3 " && owl ls lead | grep -q "unread=3"'
+inbox lead >/dev/null; sa=$(owl w1 reply "$ws" -m "Stopped." 2>/dev/null)
+check "the ack to a stop is reported at once" '[ "$(watch lead)" = "inbox lead: 1 new (w1 ack ${sa:0:8})" ]'
+inbox lead >/dev/null
 
 # Integration smoke: question -> answer -> ack through inboxes only.
 q=$(send w1 lead question --task t1 --refs "plan:t1,file:src/a.rs:40" <<<"port 4700 or 4701?")
@@ -243,6 +257,9 @@ for w in w3:a w4:b w5:c; do
   A add "${w%:*}" kind=codex wake=codex-queue thread=t owner=owl pane="$sess${w#*:}" epoch=0a0b0c0d lead=boss
 done
 A add w6 kind=claude wake=monitor owner=human
+# #4: a lane and a subagent whose only mail is quiet.
+A add calm kind=codex wake=codex-queue thread=t owner=owl pane="${sess}b" epoch=0a0b0c0d lead=boss; A add calmsub owner=human lead=boss
+for x in calm calmsub; do owl boss send $x -m "for your information" --no-wake >/dev/null; done
 # #6: Claude lanes. One works on with its watch ended, one neither listens
 # nor prints, one has no pane to ask, and two listen again: one was only
 # suspected, one was reported.
@@ -293,6 +310,7 @@ check "without a pane to ask, a Claude worker has five times as long" 'grep -q "
 check "the lead gets those notes from owl" '[ "$(grep -rl "^From: owl@owl$" "$OWL_ROOT/mail/boss" | xargs grep -l "w5: unreachable" | wc -l)" -eq 1 ]'
 check "lead-less agent with stale watch gets an alert, no keys" 'grep -qE "alert w6: has 1 unread, the oldest for [0-9]+s; no wake reaches it \(last listened: 1m ago\)" <<<"$slog"'
 check "every wake attempt is in the log" 'grep -q "wake: not woken: w3: codex queue failed" <<<"$slog" && grep -q "wake: OWL: inbox w3 has 1 unread .* typed into" <<<"$slog"'
+check "nobody is woken for quiet mail, and no lead hears that it is unread" '! grep -E "calm" <<<"$slog" | grep -qE "unread|wake|woke" && owl calm inbox --peek | grep -q "for your information"'
 check "one report per stuck message" '[ "$(grep -c "w4: has 1 unread" <<<"$slog")" -eq 1 ]'
 # #1: an agent that is no lane answers to a lead too.
 check "a subagent that leaves mail unread: its lead gets one note from owl" '[ "$(grep -c "note to boss: mgr: has 1 unread, the oldest for" <<<"$slog")" -eq 1 ] && [ "$(grep -rl "^From: owl@owl$" "$OWL_ROOT/mail/boss" | xargs grep -l "mgr: has 1 unread" | wc -l)" -eq 1 ]'
@@ -445,7 +463,7 @@ check "reply takes another kind; --re names a real message" 'f=$(ls "$M"/s2/new/
 out=$(owl s3 wait); rc=$?
 out2=$(OWL_WAIT=2 owl s3 wait)
 check "a bare wait comes back by itself: the agent's own limit, or \$OWL_WAIT" '[ $rc -eq 1 ] && grep -q "nothing new after 1 s" <<<"$out" && grep -q "after 2 s" <<<"$out2"'
-(sleep 1; owl s1 send s3 -m "late letter" --no-wake >/dev/null) &
+(sleep 1; owl s1 send s3 -m "late letter" >/dev/null 2>&1) &
 out=$(OWL_WAIT=10 owl s3 inbox -w); wait
 check "inbox -w waits for mail, prints it and marks it read" 'grep -q "late letter" <<<"$out" && [ -z "$(ls "$M/s3/new")" ] && [ "$(wc -l <<<"$out")" -eq 1 ] && grep -qE "^\[ s1 \]\[ [0-9]+s ago \]\[ [0-9a-f]{8} \] note: late letter$" <<<"$out"'
 err=$(owl --as nobody send s1 -m x 2>&1); rc=$?; err2=$(owl nobody send s1 -m x 2>&1)
