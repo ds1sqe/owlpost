@@ -157,7 +157,8 @@ terminal as chat rooms and keeps them up to date:
   where, so a talk stays in one room.
 - A quiet room is counted, not listed: one that had no mail for a day,
   unless two of its people are here. `a` lists them all; `o` only the
-  rooms where two are online, with who is.
+  rooms where two are online, with who is. In the room of a task one of
+  the two has to be a worker that was started for it.
 - A post says when it was sent, who wrote to whom, what kind it is and
   whether it was read (`✓`, or `●` for not yet), then its text. Under a
   broadcast are the agents it reached, each with its mark.

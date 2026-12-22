@@ -176,6 +176,8 @@ pub struct Agent {
     pub name: String,
     /// Empty when it has none.
     pub lead: String,
+    /// The task it was started for; empty when it was for none.
+    pub task: String,
     /// The repository of its own folder: `None` when the folder is in
     /// none, or is gone.
     pub own: Option<String>,
@@ -383,15 +385,31 @@ impl Room {
 
     /// Whether nothing goes on in the room: no mail for a day, and not
     /// two of its people are `here` to write to each other.
-    pub fn quiet(&self, posts: &[Post], here: &HashSet<String>, now: u64) -> bool {
-        now.saturating_sub(self.last) > 86_400 && !self.two(posts, here)
+    pub fn quiet(
+        &self,
+        posts: &[Post],
+        agents: &[Agent],
+        here: &HashSet<String>,
+        now: u64,
+    ) -> bool {
+        now.saturating_sub(self.last) > 86_400 && !self.goes_on(posts, agents, here)
     }
 
     /// Whether two of its people are in `here`. One is not enough: a lead
-    /// is in all its rooms.
-    pub fn two(&self, posts: &[Post], here: &HashSet<String>) -> bool {
-        let people = self.people(posts).into_iter();
-        people.filter(|name| here.contains(name)).count() >= 2
+    /// is in all its rooms. Nor are any two in the room of a task that some
+    /// of its people were started for: one of these has to be there, or
+    /// nobody is at the task, whoever else once had a line in the room.
+    pub fn goes_on(&self, posts: &[Post], agents: &[Agent], here: &HashSet<String>) -> bool {
+        let people = self.people(posts);
+        if people.iter().filter(|name| here.contains(*name)).count() < 2 {
+            return false;
+        }
+        let mut workers = agents
+            .iter()
+            .filter(|agent| !self.topic.is_empty() && agent.task == self.topic)
+            .filter(|agent| people.contains(&agent.name))
+            .peekable();
+        workers.peek().is_none() || workers.any(|agent| here.contains(&agent.name))
     }
 
     /// Everyone who wrote in the room or was written to, in the order
@@ -479,6 +497,7 @@ pub mod tests {
         Agent {
             name: name.into(),
             lead: lead.into(),
+            task: String::new(),
             own: own.map(String::from),
         }
     }
@@ -694,7 +713,7 @@ pub mod tests {
         let room = &rooms(&posts, &Places::default())[0];
         let quiet = |here: &[&str], now| {
             let here = here.iter().map(|name| name.to_string()).collect();
-            room.quiet(&posts, &here, now)
+            room.quiet(&posts, &[], &here, now)
         };
         let day = 86_400;
         // A lead is there for all its rooms, so one alone does not count,
@@ -702,6 +721,37 @@ pub mod tests {
         assert!(!quiet(&[], 1000 + day) && quiet(&[], 1001 + day));
         assert!(quiet(&["lead", "w2"], 1001 + day));
         assert!(!quiet(&["lead", "w1"], 1001 + day));
+    }
+
+    #[test]
+    fn at_a_task_goes_on_what_one_of_its_workers_is_there_for() {
+        let posts = [
+            post(1, "lead", "w1", "login", true),
+            post(2, "lead", "w2", "login", true),
+            post(3, "lead", "w2", "", true),
+        ];
+        let worker = |name: &str, task: &str| Agent {
+            task: task.into(),
+            ..agent(name, "lead", None)
+        };
+        let agents = [
+            worker("w1", "login"),
+            worker("w2", "port"),
+            worker("w3", "login"),
+        ];
+        let rooms = rooms(&posts, &Places::default());
+        let on = |topic: &str, agents: &[Agent], here: &[&str]| {
+            let here = here.iter().map(|name| name.to_string()).collect();
+            let room = rooms.iter().find(|room| room.topic == topic).unwrap();
+            room.goes_on(&posts, agents, &here)
+        };
+        // w2 had a line in the room of w1's task; w3 never was in it.
+        assert!(on("login", &agents, &["lead", "w1"]));
+        assert!(!on("login", &agents, &["lead", "w2", "w3"]));
+        assert!(!on("login", &agents, &["w1"]));
+        // A topic nobody was started for, and the talk outside any.
+        assert!(on("login", &agents[1..2], &["lead", "w2"]));
+        assert!(on("", &agents, &["lead", "w2"]));
     }
 
     #[test]

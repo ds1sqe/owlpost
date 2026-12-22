@@ -668,8 +668,8 @@ check "a lists the quiet rooms too" 'grep -q "Rooms 2 " <<<"$shot" && grep -q "�
 # Two of the login room listen; the third of its people never did.
 A set atlas-w1 state=; A set passer state=
 touch "$OWL_ROOT/state/agents/atlas-lead/watch" "$OWL_ROOT/state/agents/atlas-w1/watch"
-tmux send-keys -t "=$vs:" o; shows "Online 2, 0 not (o)"; tmux send-keys -t "=$vs:" Down; shows "Online 1, 1 not (o)"; shot=$(screen)
-check "o lists the rooms where two are online, and only who is" 'grep -q "Online 1, 1 not (o)" <<<"$shot" && grep -q "▸ login" <<<"$shot" && grep -qE "^│[○●] atlas-w1" <<<"$shot" && ! grep -qE "^│[○●] passer" <<<"$shot"'
+tmux send-keys -t "=$vs:" o; shows "Rooms online 1, 1 not (o)"; ok1=$?; tmux send-keys -t "=$vs:" Down; shows "▸ login"; shot=$(screen)
+check "o lists the rooms where two are online, and only who is; its number does not hang on which is open" '[ $ok1 -eq 0 ] && grep -q "Rooms online 1, 1 not (o)" <<<"$shot" && grep -q "▸ login" <<<"$shot" && grep -qE "^│[○●] atlas-w1" <<<"$shot" && ! grep -qE "^│[○●] passer" <<<"$shot"'
 tmux send-keys -t "=$vs:" o; shows "┌ People ─"
 check "and o again lists as before" 'screen | grep -q "┌ Rooms [12]"'
 tmux send-keys -t "=$vs:" q
@@ -710,6 +710,15 @@ vquit; view off; shows "general"; tmux send-keys -t "=$vs:" o; shows "People onl
 check "silent for days, postmaster is not online, nor who the watchdog cannot reach" 'grep -q "^│○ lead " <<<"$shot" && ! grep -q "^│○ postmaster" <<<"$shot" && ! grep -q "│  ship " <<<"$shot"'
 check "an agent that its wake-up reaches is, however long it is silent" 'grep -q "│  pack " <<<"$shot"'
 vquit
+# The room of a task whose worker was stopped, where two others are online.
+OWL_ROOT=$T/taskroot; A add lead; A add w1 lead=lead task=login; A add w2 lead=lead task=port
+owl --as lead send w1 --task login -m "Build the login page." --no-wake >/dev/null
+owl --as lead send w2 --task login -m "w1 has the login page." --no-wake >/dev/null
+for n in lead w1 w2; do owl --as $n wait --timeout 1 >/dev/null 2>&1 & done; sleep 1.5
+A set w1 state=stopped; view off; shows "login"; tmux send-keys -t "=$vs:" o
+shows "Rooms online 0, 1 not (o)"; ok1=$?; A set w1 state=; shows "Rooms online 1, 0 not (o)"; ok2=$?; vquit
+check "the room of a stopped worker is not online, whoever else is in it" '[ $ok1 -eq 0 ] && [ $ok2 -eq 0 ]'
+OWL_ROOT=$T/onlineroot
 OWL_ROOT=$T/awayroot A add me; OWL_ROOT=$T/awayroot owl remote add box "$OWL_ROOT" >/dev/null
 away=$T/awayroot/state/remotes/box; echo "url: $T/nowhere" > "$away/remote"
 find "$away" -name seen | xargs touch -d "3 days ago"
@@ -795,7 +804,7 @@ check "view --local is this machine alone" 'grep -q "1 agents  1 messages" <<<"$
 # A far end that takes the call and never says a word.
 mv "$T/ssh/ssh" "$T/ssh/ssh.real"; printf '#!/bin/sh\necho $$ > "%s"\nexec sleep 60\n' "$T/ssh/hung" > "$T/ssh/ssh"; chmod +x "$T/ssh/ssh"
 t0=$(date +%s%N); rview; for _ in $(seq 40); do rscreen | grep -q "Ship it then" && break; sleep 0.05; done; t1=$(date +%s%N)
-tmux send-keys -t "=$rs:" o; rshows " Online "; ok2=$?; t2=$(date +%s%N); rquit; ok1=$?
+tmux send-keys -t "=$rs:" o; rshows "Rooms online"; ok2=$?; t2=$(date +%s%N); rquit; ok1=$?
 check "one that says nothing keeps nobody waiting" '[ $(((t1 - t0) / 1000000)) -lt 2000 ] && [ $ok2 -eq 0 ] && [ $(((t2 - t1) / 1000000)) -lt 2000 ] && [ $ok1 -eq 0 ]'
 check "and its ssh ends with the viewer" '[ -s "$T/ssh/hung" ] && ! kill -0 "$(cat "$T/ssh/hung")" 2>/dev/null'
 mv "$T/ssh/ssh.real" "$T/ssh/ssh"
@@ -807,10 +816,10 @@ echo off > "$OWL_ROOT/state/agents/bob/watch"; touch -d "7 hours ago" "$OWL_ROOT
 rview; rshows "Ship it then"; sleep 1.5
 tmux send-keys -t "=$rs:" o; rshows "box: nobody online, last heard 7h ago"; ok1=$?; shot=$(rscreen)
 check "o says of a machine with nobody online that it is so, and since when" '[ $ok1 -eq 0 ] && grep -q "this machine: nobody online" <<<"$shot"'
-touch "$OWL_ROOT/state/agents/bob/watch"; rshows "box: no two online in one room"; ok1=$?
+touch "$OWL_ROOT/state/agents/bob/watch"; rshows "box: no room online"; ok1=$?
 echo on > "$OWL_ROOT/state/agents/bob-w1/watch"
 for _ in $(seq 20); do rscreen | grep -q "box: no" || break; sleep 0.5; done; shot=$(rscreen)
-check "and lists the rooms of a remote where two are online" '[ $ok1 -eq 0 ] && ! grep -q "box: no" <<<"$shot" && grep -q "Online 2," <<<"$shot" && grep -q "│box: boxrepo" <<<"$shot"'
+check "and lists the rooms of a remote where two are online" '[ $ok1 -eq 0 ] && ! grep -q "box: no" <<<"$shot" && grep -q "Rooms online 2," <<<"$shot" && grep -q "│box: boxrepo" <<<"$shot"'
 mkdir -p "$T/nearroot/state/remotes/.cut/mail"; : > "$T/nearroot/state/remotes/.cut/lock"
 wait "$mute"
 check "one that says hello and no more is given up, and its ssh with it" 'grep -q "^owl remote: mute: no answer for 20 s" "$T/ssh/mute.out" && grep -q "^exit 1" "$T/ssh/mute.out" && ! kill -0 "$(cat "$T/ssh/mute")" 2>/dev/null'

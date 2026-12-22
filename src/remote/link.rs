@@ -492,7 +492,7 @@ fn make(copy: &Path, dir: Option<&Path>) -> io::Result<()> {
 /// What the viewer needs of a record, as far as it is what it should be.
 fn record_of(text: &str) -> String {
     let record = parse_kv(text);
-    let keep = ["repo", "state", "lead", "notify", "health"].map(|key| {
+    let keep = ["repo", "state", "lead", "notify", "health", "task"].map(|key| {
         let value: String = kv(&record, key)
             .chars()
             .filter(|c| !c.is_control())

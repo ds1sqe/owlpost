@@ -79,6 +79,9 @@ pub struct Scene<'a> {
     /// Those that are listed, by their place in `rooms`. The others are
     /// quiet.
     pub shown: &'a [usize],
+    /// How many belong there by the filter: the open one is listed in any
+    /// case, and is not counted for that.
+    pub listed: usize,
     pub filter: Filter,
     /// Said below the list: why rooms are missing from it.
     pub notes: &'a [String],
@@ -852,9 +855,9 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
         panes: [rooms, people, open, latest],
         ..Drawn::default()
     };
-    let (listed, left) = (scene.shown.len(), scene.rooms.len() - scene.shown.len());
+    let (listed, left) = (scene.listed, scene.rooms.len() - scene.listed);
     let title = match (scene.filter, left) {
-        (Filter::Online, _) => format!(" Online {listed}, {left} not (o) "),
+        (Filter::Online, _) => format!(" Rooms online {listed}, {left} not (o) "),
         (_, 0) => format!(" Rooms {listed} "),
         _ => format!(" Rooms {listed}, {left} quiet (a) "),
     };
@@ -1133,6 +1136,7 @@ mod tests {
             posts,
             rooms,
             shown: Vec::leak((0..rooms.len()).collect()),
+            listed: rooms.len(),
             filter: Filter::Recent,
             open,
             people,
@@ -1419,7 +1423,7 @@ mod tests {
         let at = |topic: &str| rooms.iter().position(|room| room.topic == topic);
         let mut scene = scene(&posts, &rooms, &people, 0);
         let shown = [at("login").unwrap(), at("port").unwrap()];
-        scene.shown = &shown;
+        (scene.shown, scene.listed) = (&shown, 2);
         let (buffer, drawn) = paint(&scene, 120, 42);
         let screen = text(&buffer);
         assert!(
@@ -1429,7 +1433,7 @@ mod tests {
         assert!(screen.iter().all(|row| !row.starts_with("│  general")));
         scene.filter = Filter::Online;
         let online = text(&paint(&scene, 120, 42).0);
-        assert!(online[1].starts_with("┌ Online 2, 1 not (o) ─"));
+        assert!(online[1].starts_with("┌ Rooms online 2, 1 not (o) ─"));
         assert!(
             online
                 .iter()
@@ -1471,6 +1475,7 @@ mod tests {
             posts: &[],
             rooms: &[],
             shown: &[],
+            listed: 0,
             filter: Filter::Recent,
             people: &[],
             ..scene

@@ -63,7 +63,8 @@ runs the newest mail, whatever its room.
 
 A quiet room is counted, not listed: one that had no mail for a day, unless
 two of its people are here. `a` lists all rooms. `o` lists only the rooms
-where two are online, and of their people only these. Online is who `owl ls`
+where two are online, and of their people only these. In the room of a task
+one of the two has to be a worker that was started for it. Online is who `owl ls`
 lists and has listened within the hour, or is woken by the lanes, unless the
 watchdog found it unreachable. Of a remote that has not answered for an hour
 nobody is.
@@ -265,6 +266,7 @@ fn agents(source: &Source, folders: &mut HashMap<String, Option<String>>) -> Vec
             };
             Agent {
                 lead: here(store::kv(&record, "lead")),
+                task: store::kv(&record, "task").to_string(),
                 name: here(&name),
                 own,
             }
@@ -365,7 +367,7 @@ fn nobody(
         let beats = agents.iter().map(|name| source.store.last_beat(name));
         let here = |name: &String| online.contains(&rooms::name_in(&source.name, name));
         notes.push(if agents.iter().any(here) {
-            format!("{who}no two online in one room")
+            format!("{who}no room online")
         } else {
             match beats.max().filter(|beat| *beat > 0) {
                 Some(beat) => {
@@ -459,8 +461,8 @@ fn watch(
             lists = rooms
                 .iter()
                 .map(|room| {
-                    let recent = !room.quiet(&posts, &here, now);
-                    (recent, room.two(&posts, &online))
+                    let recent = !room.quiet(&posts, &known, &here, now);
+                    (recent, room.goes_on(&posts, &known, &online))
                 })
                 .collect();
             // The clock and the ages have moved on in any case.
@@ -484,16 +486,17 @@ fn watch(
                 }
             };
             // The open room is listed in any case.
+            let belongs = |index: &usize| {
+                let (recent, online) = lists[*index];
+                match filter {
+                    Filter::Recent => recent,
+                    Filter::Online => online,
+                    Filter::All => true,
+                }
+            };
+            let listed = (0..rooms.len()).filter(belongs).count();
             shown = (0..rooms.len())
-                .filter(|index| {
-                    let (recent, online) = lists[*index];
-                    *index == at
-                        || match filter {
-                            Filter::Recent => recent,
-                            Filter::Online => online,
-                            Filter::All => true,
-                        }
-                })
+                .filter(|index| *index == at || belongs(index))
                 .collect();
             // The talk that goes on is open. It stays so when another one
             // gets newer mail: nothing folds while it is read.
@@ -526,6 +529,7 @@ fn watch(
                 posts: &posts,
                 rooms: &rooms,
                 shown: &shown,
+                listed,
                 filter,
                 open: at,
                 people: &people,

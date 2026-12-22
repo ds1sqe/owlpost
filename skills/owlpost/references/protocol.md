@@ -304,7 +304,7 @@ size:
 
 ```
 now <seconds>                          the far clock
-agent <name> <beat> <on|off> <size>    state, lead, notify, health and repo
+agent <name> <beat> <on|off> <size>    repo and state, lead, notify, health, task
 move <path> <path>                     a message was read
 gone <path>
 mail <path> <mtime> <size>             a message file as it is

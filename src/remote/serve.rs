@@ -76,7 +76,7 @@ fn agents(
             to.flush()?;
         }
         let mut said = format!("repo: {}\n", repo.unwrap_or_default());
-        for key in ["state", "lead", "notify", "health"] {
+        for key in ["state", "lead", "notify", "health", "task"] {
             said += &format!("{key}: {}\n", kv(&record, key));
         }
         if said.len() as u64 > RECORD {
