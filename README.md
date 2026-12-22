@@ -154,7 +154,8 @@ terminal as chat rooms and keeps them up to date:
   where, so a talk stays in one room.
 - A post says when it was sent, who wrote to whom, what kind it is and
   whether it was read (`✓`, or `●` for not yet), then what it answers
-  and its text.
+  and its text. Under a broadcast are the agents it reached, each with
+  its mark.
 - Beside the open room are the people in it: who listens now, who has
   mail unread and when each last listened. Below it runs the newest
   mail, whatever its room.

@@ -6,6 +6,8 @@
   reach before it is sent; `owl ls <name>` lists one agent, gone or not.
 - `owl log` says on stderr when no message fits its filters: a misspelt
   name no longer reads like an agent without mail.
+- `owl view` names the agents a broadcast reached, and marks who has
+  read it and who has not.
 
 ## 0.4.0 (2026-12-22)
 - `owl view`: the mail as chat rooms in a terminal, for you to read

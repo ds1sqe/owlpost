@@ -258,7 +258,7 @@ fn parties(post: &Post, room: usize) -> Vec<Span<'static>> {
     let from_room = (room / 2).max(room.saturating_sub(cells(&post.to)));
     let to_room = room.saturating_sub(cells(&post.from).min(from_room));
     // A broadcast's address is nobody's name.
-    let to_style = if post.to == "all" || post.to.contains('*') {
+    let to_style = if crate::is_broadcast(&post.to) {
         bold()
     } else {
         Style::new().fg(hue(&post.to))
@@ -270,9 +270,42 @@ fn parties(post: &Post, room: usize) -> Vec<Span<'static>> {
     ]
 }
 
+/// Whom a broadcast reached and which of them have read it, in rows of at
+/// most `room` cells: its address does not say.
+fn reached(post: &Post, room: usize) -> Vec<Vec<Span<'static>>> {
+    let mut rows: Vec<Vec<Span>> = Vec::new();
+    let mut used = 0;
+    for (mailbox, read) in &post.copies {
+        let name = tail(mailbox, room.saturating_sub(2));
+        let wide = 2 + cells(&name);
+        match rows.last_mut() {
+            Some(row) if used + 2 + wide <= room => {
+                row.push(Span::raw("  "));
+                used += 2 + wide;
+            }
+            _ => {
+                rows.push(Vec::new());
+                used = wide;
+            }
+        }
+        let row = rows.last_mut().expect("one was pushed if there was none");
+        row.extend(match read {
+            Some(_) => [
+                Span::styled("✓ ", Style::new().fg(Color::Green)),
+                Span::styled(name, dim()),
+            ],
+            None => [
+                Span::styled("● ", Style::new().fg(Color::Yellow)),
+                Span::raw(name),
+            ],
+        });
+    }
+    rows
+}
+
 /// A post as the rows of a conversation: when, who to whom, what kind
-/// and whether it was read; what it answers (`asked`, when that message
-/// is still there); its text.
+/// and whether it was read; whom a broadcast reached; what it answers
+/// (`asked`, when that message is still there); its text.
 pub fn post_rows(post: &Post, asked: Option<&Post>, width: usize, zone: i64) -> Vec<Row<'static>> {
     let margin = || Span::raw(" ".repeat(INDENT));
     let inside = width.saturating_sub(INDENT);
@@ -287,6 +320,11 @@ pub fn post_rows(post: &Post, asked: Option<&Post>, width: usize, zone: i64) -> 
     first.push(Span::styled(kind, kind_style(&post.kind)));
     first.push(receipt);
     let mut rows = vec![Row::from(first)];
+    if crate::is_broadcast(&post.to) {
+        for names in reached(post, inside) {
+            rows.push(Row::from_iter([margin()].into_iter().chain(names)));
+        }
+    }
     if !post.re.is_empty() {
         let quote = Style::new()
             .fg(Color::DarkGray)
@@ -864,6 +902,41 @@ mod tests {
         assert!(drawn.in_rooms(4, row_of("│  port")) && !drawn.in_rooms(60, 5));
         // A name has one color, wherever it stands.
         assert_eq!(hue("atlas-master"), hue("atlas-master"));
+    }
+
+    #[test]
+    fn a_broadcast_says_whom_it_reached_and_who_has_read_it() {
+        let mut cast = post(1_797_840_000, "atlas-master", "atlas-*-mgr-*", "", true);
+        cast.copies = ["atlas-homes-mgr-21", "atlas-nav-mgr-25", "atlas-try-mgr-30"]
+            .map(|name| (name.to_string(), None))
+            .to_vec();
+        cast.copies[1].1 = Some(1_797_840_100);
+        let shown = |post: &Post, width| -> Vec<String> {
+            let rows = post_rows(post, None, width, 0);
+            rows.iter().map(|row| row.to_string()).collect()
+        };
+        assert_eq!(
+            shown(&cast, 80)[..3],
+            [
+                "08:00 atlas-master → atlas-*-mgr-*  note ● 1/3 read",
+                "      ● atlas-homes-mgr-21  ✓ atlas-nav-mgr-25  ● atlas-try-mgr-30",
+                "      post 1797840000",
+            ]
+        );
+        // The names go on in the next row, and one too long loses its start.
+        assert_eq!(
+            shown(&cast, 46)[1..3],
+            [
+                "      ● atlas-homes-mgr-21  ✓ atlas-nav-mgr-25",
+                "      ● atlas-try-mgr-30",
+            ]
+        );
+        assert_eq!(shown(&cast, 20)[1], "      ● …omes-mgr-21");
+        // A pattern that fits one agent is as little a name; a name is one.
+        cast.copies.truncate(1);
+        assert_eq!(shown(&cast, 80)[1], "      ● atlas-homes-mgr-21");
+        cast.to = "atlas-homes-mgr-21".into();
+        assert_eq!(shown(&cast, 80)[1], "      post 1797840000");
     }
 
     #[test]

@@ -47,7 +47,8 @@ Shows the mail as chat rooms, for you to read along: a room for each
 repository and topic, the newest first. A topic is the task a message is
 about; mail about none is the repository's `general` room. A post says when
 it was sent, who wrote to whom, what kind it is and whether it was read
-(✓ read, ● not yet), then what it answers and its text.
+(✓ read, ● not yet), then what it answers and its text. Under a broadcast
+are the agents it reached, each with its mark.
 
 On the left are the rooms and the people of the open one: ● is an agent that
 listens now, ○ one that does not, with its unread mail and when it last
