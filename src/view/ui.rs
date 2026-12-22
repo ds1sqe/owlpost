@@ -33,6 +33,10 @@ pub enum Edge {
     Latest,
 }
 
+/// A row of a room by what it shows: the id of a post, and which of the
+/// post's rows it is.
+pub type Place = (String, usize);
+
 /// The size at each `Edge` as the reader chose it; `None` is what the
 /// terminal's own size gives.
 pub type Sizes = [Option<u16>; 3];
@@ -67,9 +71,9 @@ pub struct Scene<'a> {
     pub opened: &'a HashMap<String, bool>,
     /// Rows scrolled up from the end of the open room.
     pub scroll: usize,
-    /// The row of the room that is to be the first in sight, whatever
-    /// `scroll` says: what was clicked stays where it is.
-    pub top: Option<usize>,
+    /// What is to be the first row in sight, whatever `scroll` says: what
+    /// is read stays where it is when the rows around it change.
+    pub place: Option<&'a Place>,
     pub sizes: Sizes,
     /// Seconds since the epoch.
     pub now: u64,
@@ -87,6 +91,8 @@ pub struct Drawn {
     pub most: usize,
     /// How far up it is.
     pub scroll: usize,
+    /// The first row in sight.
+    pub place: Option<Place>,
     /// Where the list of rooms is on the screen, and the room each of its
     /// rows stands for (`None`: the name of a repository).
     rooms: (Rect, Vec<Option<usize>>),
@@ -454,7 +460,8 @@ fn fold_row(scene: &Scene, thread: &Thread, open: bool, width: usize) -> Row<'st
         return Row::from(Span::styled(cut(&format!("▾ {count}"), width), dim()));
     }
     let newest = &scene.posts[answers().max().expect("a thread that folds has answers")];
-    let unread = match answers().map(|index| scene.posts[index].unread()).sum() {
+    let unread = answers().filter(|index| scene.posts[*index].unread() > 0);
+    let unread = match unread.count() {
         0 => String::new(),
         n => format!("●{n}  "),
     };
@@ -646,20 +653,48 @@ fn latest_rows(
     (rows, stands_for)
 }
 
+/// A room as rows.
+#[derive(Default)]
+struct RoomRows {
+    rows: Vec<Row<'static>>,
+    /// For each row that folds a thread, the first post of that.
+    folds: Vec<Option<usize>>,
+    /// The post each row belongs to.
+    posts: Vec<usize>,
+    /// Where each post begins; one that is folded is where its thread's
+    /// row for that is.
+    starts: HashMap<usize, usize>,
+}
+
+impl RoomRows {
+    fn push(&mut self, post: usize, row: Row<'static>) {
+        self.starts.entry(post).or_insert(self.rows.len());
+        self.rows.push(row);
+        self.folds.push(None);
+        self.posts.push(post);
+    }
+
+    /// Where a post's row is; the post's first, when it has no such row.
+    fn find(&self, post: usize, row: usize) -> Option<usize> {
+        let start = *self.starts.get(&post)?;
+        let there = self.posts.get(start + row) == Some(&post);
+        Some(if there { start + row } else { start })
+    }
+}
+
 /// The threads of the open room as rows, with a rule where the day is
-/// another than that of the post above, and for each row the thread it
-/// folds.
+/// another than that of the post above.
 // ponytail: every post of the room is wrapped anew for each frame, so a
 // frame costs as much as the room is long: a quarter of a second for
 // 20,000 posts, one frame a second when nothing is pressed. Keep the rows
 // between frames when rooms of that size have to scroll smoothly.
-fn open_rows(scene: &Scene, room: &Room, width: usize) -> (Vec<Row<'static>>, Vec<Option<usize>>) {
+fn open_rows(scene: &Scene, room: &Room, width: usize) -> RoomRows {
     let by_id: HashMap<&str, &Post> = scene
         .posts
         .iter()
         .map(|post| (post.id.as_str(), post))
         .collect();
-    let (mut rows, mut folds) = (Vec::new(), Vec::new());
+    let mut rows = RoomRows::default();
     let mut shown: Option<String> = None;
     for thread in room.threads(scene.posts) {
         let first = thread[0].0;
@@ -678,7 +713,7 @@ fn open_rows(scene: &Scene, room: &Room, width: usize) -> (Vec<Row<'static>>, Ve
             let date = day(post.at, scene.zone);
             if shown.as_ref() != Some(&date) {
                 let rule = format!("{above}── {date} ──");
-                rows.push(Row::from(Span::styled(rule, dim())));
+                rows.push(*index, Row::from(Span::styled(rule, dim())));
                 shown = Some(date);
             }
             // Where the tree does not show what a post answers, it says so.
@@ -695,27 +730,28 @@ fn open_rows(scene: &Scene, room: &Room, width: usize) -> (Vec<Row<'static>>, Ve
             {
                 let guide = if at == 0 { &head } else { &below };
                 row.spans.insert(0, Span::styled(guide.clone(), dim()));
-                rows.push(row);
+                rows.push(*index, row);
             }
             if *index == first && thread.len() > 1 {
-                folds.resize(rows.len(), None);
-                folds.push(Some(first));
-                rows.push(fold_row(scene, &thread, open, width));
+                let at = rows.rows.len();
+                rows.push(first, fold_row(scene, &thread, open, width));
+                rows.folds[at] = Some(first);
+                if !open {
+                    let folded = thread[1..].iter().map(|(index, _)| (*index, at));
+                    rows.starts.extend(folded);
+                }
             }
         }
-        rows.push(Row::default());
+        rows.push(thread[shows - 1].0, Row::default());
     }
-    folds.resize(rows.len(), None);
-    (rows, folds)
+    rows
 }
 
 /// The size of a pane out of the `whole` it shares with another: the one
-/// chosen, as far as both keep the `least` a pane needs, or the usual one.
+/// chosen or the usual one, as far as both keep the `least` a pane needs.
 fn size(chosen: Option<u16>, usual: u16, least: u16, whole: u16) -> u16 {
-    match chosen {
-        Some(size) => size.max(least).min(whole.saturating_sub(least)),
-        None => usual.min(whole),
-    }
+    let size = chosen.unwrap_or(usual).max(least);
+    size.min(whole.saturating_sub(least))
 }
 
 pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
@@ -803,22 +839,32 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
         pane(frame, open, " owl view ".to_string(), rows);
         return drawn;
     };
-    let (rows, folds) = open_rows(scene, room, space.width as usize);
-    let most = rows.len().saturating_sub(page);
-    let scroll = match scene.top {
+    let rows = open_rows(scene, room, space.width as usize);
+    let most = rows.rows.len().saturating_sub(page);
+    let kept = scene.place.and_then(|(id, row)| {
+        let post = room.posts.iter().find(|at| scene.posts[**at].id == *id)?;
+        rows.find(*post, *row)
+    });
+    let scroll = match kept {
         Some(top) => most.saturating_sub(top),
         None => scene.scroll.min(most),
     };
+    let top = most - scroll;
+    let place = rows.posts.get(top).map(|post| {
+        let id = scene.posts[*post].id.clone();
+        (id, top - rows.starts[post])
+    });
     let title = match scroll {
         0 => format!(" {}  {} posts ", room_name(room), room.posts.len()),
         up => format!(" {}  {} posts  ↑{up} ", room_name(room), room.posts.len()),
     };
-    let rows = rows.into_iter().skip(most - scroll).take(page).collect();
+    let folds = rows.folds.into_iter().skip(top).take(page).collect();
+    let rows = rows.rows.into_iter().skip(top).take(page).collect();
     pane(frame, open, title, rows);
-    let folds = folds.into_iter().skip(most - scroll).take(page).collect();
     Drawn {
         most,
         scroll,
+        place,
         threads: (space, folds),
         ..drawn
     }
@@ -1039,7 +1085,7 @@ mod tests {
             people,
             opened: Box::leak(Box::new(all_open(posts))),
             scroll: 0,
-            top: None,
+            place: None,
             sizes: Sizes::default(),
             now: 1_797_840_000 + 2500,
             zone: 9 * 3600,
@@ -1112,11 +1158,9 @@ mod tests {
 
     /// The open room's rows as text: no frame, no other pane.
     fn room_text(scene: &Scene, width: usize) -> (Vec<String>, Vec<Option<usize>>) {
-        let (rows, folds) = open_rows(scene, &scene.rooms[scene.open], width);
-        let text = rows
-            .iter()
-            .map(|row| row.to_string().trim_end().to_string());
-        (text.collect(), folds)
+        let rows = open_rows(scene, &scene.rooms[scene.open], width);
+        let text = rows.rows.iter().map(|row| row.to_string());
+        (text.map(|row| row.trim_end().into()).collect(), rows.folds)
     }
 
     #[test]
@@ -1185,6 +1229,12 @@ mod tests {
             ]
         );
         assert_eq!(folds[7], Some(0));
+        // It counts answers, not the mailboxes one of them lies in.
+        let mut cast = posts.clone();
+        cast[4].copies = vec![("a".into(), None), ("c".into(), None)];
+        scene.posts = &cast;
+        assert_eq!(room_text(&scene, 60).0[7], rows[7]);
+        scene.posts = &posts;
         assert_eq!(room_text(&scene, 20).0[7], "▸ 3 replies  ●1  12-");
         // Where there is no room for the tree, an answer is quoted again.
         let open = all_open(&posts);
@@ -1216,10 +1266,59 @@ mod tests {
         // have not moved, though there are more below.
         let opened = HashMap::from([(posts[first].id.clone(), true)]);
         scene.opened = &opened;
-        scene.top = Some(drawn.most - drawn.scroll);
+        scene.place = drawn.place.as_ref();
         let (now, more) = row_of(&scene, "▾ 1 reply");
         assert_eq!(now, at);
         assert!(more.most > drawn.most && more.scroll > drawn.scroll);
+    }
+
+    #[test]
+    fn what_is_read_stays_where_it_is_and_the_newest_is_at_the_end() {
+        let said = |at: u64, re: u64| {
+            let mut said = post(1_797_840_000 + at, "a", "b", "", true);
+            said.text = vec![format!("at {at}.")];
+            if re > 0 {
+                said.re = post(1_797_840_000 + re, "", "", "", true).id;
+            }
+            said
+        };
+        // An old post with many answers, then talk about something else.
+        let mut posts = vec![said(1, 0)];
+        posts.extend((2..=9).map(|at| said(at, 1)));
+        posts.extend((10..=30).map(|at| said(at, 0)));
+        let look = |posts: &[Post], open: bool, scroll, place: Option<&Place>| {
+            let rooms = rooms::rooms(posts, &Places::default());
+            let mut scene = scene(posts, &rooms, &[], 0);
+            let opened = HashMap::from([(posts[0].id.clone(), open)]);
+            (scene.opened, scene.scroll, scene.place) = (&opened, scroll, place);
+            let (buffer, drawn) = paint(&scene, 100, 24);
+            // The rows of the open room.
+            let rows = text(&buffer).into_iter().skip(2).take(drawn.page);
+            let rows: Vec<String> = rows.map(|row| row.chars().skip(34).collect()).collect();
+            (rows, drawn)
+        };
+        let (before, drawn) = look(&posts, false, 24, None);
+        // The old post is answered: its thread goes to the end and opens.
+        // Who reads further up sees the same rows as before.
+        posts.push(said(31, 3));
+        let (after, moved) = look(&posts, true, 24, drawn.place.as_ref());
+        assert_eq!(before, after);
+        assert!(moved.scroll > drawn.scroll && moved.place == drawn.place);
+        // At the end is what came last, though it answers an early answer.
+        let (end, _) = look(&posts, true, 0, None);
+        let last = end.iter().rposition(|row| row.contains(" at ")).unwrap();
+        assert!(end[last].contains("at 31."), "{end:#?}");
+        // An answer that is folded away leaves the row that unfolds it.
+        let (_, answers) = look(&posts, true, 6, None);
+        let (folded, _) = look(&posts, false, 6, answers.place.as_ref());
+        assert!(folded.iter().any(|row| row.contains("▸ 9 replies")));
+        let at = (posts[2].id.clone(), 1);
+        let rooms = rooms::rooms(&posts, &Places::default());
+        let mut scene = scene(&posts, &rooms, &[], 0);
+        let none = HashMap::new();
+        scene.opened = &none;
+        let rows = open_rows(&scene, &rooms[0], 60);
+        assert_eq!(rows.folds[rows.find(2, at.1).unwrap()], Some(0));
     }
 
     #[test]
@@ -1444,6 +1543,11 @@ mod tests {
         assert_eq!(paint(&scene, 120, 42).1.sizes, [100, 37, 37]);
         scene.sizes = [Some(0); 3];
         assert_eq!(paint(&scene, 120, 42).1.sizes, [20, 3, 3]);
+        // What a key adds is added on a narrow terminal too.
+        scene.sizes = Sizes::default();
+        let side = paint(&scene, 40, 24).1.sizes[0];
+        scene.sizes[0] = Some(side + 2);
+        assert!(paint(&scene, 40, 24).1.sizes[0] >= side);
         for sizes in [[Some(0); 3], [Some(u16::MAX); 3], [None; 3]] {
             scene.sizes = sizes;
             for (width, height) in [(1, 1), (3, 4), (10, 3), (30, 8), (45, 60)] {

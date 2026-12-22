@@ -278,9 +278,10 @@ pub struct Room {
 pub type Thread = Vec<(usize, usize)>;
 
 impl Room {
-    /// The posts as threads: each answer below what it answers, several to
-    /// one post in the order they were sent. The thread with the newest
-    /// post is the last.
+    /// The posts as threads: each answer below what it answers. Of the
+    /// threads, and of several answers to one post, the one that has the
+    /// newest post in it is the last, so the newest of the room is at its
+    /// end, whatever it answers.
     pub fn threads(&self, posts: &[Post]) -> Vec<Thread> {
         let at: HashMap<&str, usize> = self
             .posts
@@ -296,6 +297,20 @@ impl Room {
             if let Some(asked) = asked(*index) {
                 answers.entry(asked).or_default().push(*index);
             }
+        }
+        // The newest post of each and those below it. From the newest
+        // down, each marks what is above it, as far as that is not marked
+        // by a newer one.
+        let mut newest: HashMap<usize, usize> = HashMap::new();
+        for index in self.posts.iter().rev() {
+            let mut above = Some(*index);
+            while let Some(post) = above.filter(|post| !newest.contains_key(post)) {
+                newest.insert(post, *index);
+                above = asked(post);
+            }
+        }
+        for answers in answers.values_mut() {
+            answers.sort_by_key(|answer| newest[answer]);
         }
         // What answers nothing here begins a thread. Then every post is
         // tried: a file may say anything, and of posts that answer each
@@ -318,7 +333,7 @@ impl Room {
                 threads.push(thread);
             }
         }
-        threads.sort_by_key(|thread| thread.iter().map(|(index, _)| *index).max());
+        threads.sort_by_key(|thread| newest[&thread[0].0]);
         threads
     }
 
@@ -608,15 +623,16 @@ pub mod tests {
                 })
                 .collect()
         };
-        // Two answers to 10, one of them answered in turn. The thread of
-        // the newest post is the last, though 20 began later. 40 answers
-        // a message the room does not have.
+        // Two answers to 10, the older of them answered in turn: with the
+        // newest post it is the last of the two, and their thread is the
+        // last of the room, though 20 began later. 40 answers a message
+        // the room does not have.
         assert_eq!(
             threads(&[(10, 0), (20, 0), (30, 10), (40, 99), (50, 10), (60, 30)]),
             [
                 vec![(20, 0)],
                 vec![(40, 0)],
-                vec![(10, 0), (30, 1), (60, 2), (50, 1)],
+                vec![(10, 0), (50, 1), (30, 1), (60, 2)],
             ]
         );
         // Posts that answer themselves or each other are still shown, once.

@@ -11,6 +11,8 @@
 - `owl view` shows answers as a tree below what they answer, folded into
   one row except in the talk that goes on. A click on the row unfolds
   them, `f` those of the whole room.
+- Scrolled up in a room of `owl view`, the rows you read stay where they
+  are when mail comes in.
 - The panes of `owl view` change size: drag the border between two, or
   press `<` `>`, `-` `+`, `[` `]`; `0` puts them back.
 

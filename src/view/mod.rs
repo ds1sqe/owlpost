@@ -30,7 +30,7 @@ use crate::help::{Command, page};
 use crate::store::{self, Store};
 use crate::{out, util};
 use rooms::{Agent, Mail, Places, Room};
-use ui::{Drawn, Edge, Person, Scene, Sizes};
+use ui::{Drawn, Edge, Person, Place, Scene, Sizes};
 
 /// What the mail's front page says about the viewer.
 pub const ABOUT: &str = "\
@@ -51,9 +51,10 @@ it was sent, who wrote to whom, what kind it is and whether it was read
 reached, each with its mark.
 
 Answers are a tree below what they answer, folded into one row: how many
-there are, how many of them are unread (●2) and what the newest says. The
-talk with the newest post is open, and is the last of the room. An answer
-says what it answers when that is in another room, or gone.
+there are, how many of them are unread (●2) and what the newest says. What
+was said last is at the end, with the talk it belongs to, and that talk is
+open unless you fold it. An answer says what it answers when that is in
+another room, or gone.
 
 On the left are the rooms and the people of the open one: ● is an agent that
 listens now, ○ one that does not, with its unread mail and when it last
@@ -258,9 +259,12 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
     let mut open: Option<(String, String)> = None;
     let (mut at, mut scroll, mut drawn) = (0usize, 0usize, Drawn::default());
     // The threads that were opened or folded, by the id of their first
-    // post, and the row of the room to keep in its place when one was.
+    // post.
     let mut opened: HashMap<String, bool> = HashMap::new();
-    let mut top: Option<usize> = None;
+    // The first row in sight, to be kept there: whoever has scrolled up
+    // reads on, whatever comes in below or above. At its end a room
+    // follows what comes.
+    let mut place: Option<Place> = None;
     // The sizes of the panes, and the border the mouse holds: where it
     // took it, and the size there was.
     let mut sizes = Sizes::default();
@@ -324,13 +328,14 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                 people: &people,
                 opened: &opened,
                 scroll,
-                top: top.take(),
+                place: place.as_ref(),
                 sizes,
                 now: util::now(),
                 zone,
             };
             terminal.draw(|frame| drawn = ui::draw(frame, &scene))?;
             scroll = drawn.scroll;
+            place = drawn.place.clone().filter(|_| scroll > 0);
         }
 
         if !event::poll(Duration::from_millis(100))? {
@@ -431,7 +436,7 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                         if let Some(first) = drawn.thread_at(mouse.column, mouse.row) {
                             let open = opened.entry(mail.posts[first].id.clone()).or_default();
                             *open = !*open;
-                            top = Some(drawn.most - drawn.scroll);
+                            place = drawn.place.clone();
                         }
                         drawn.room_at(mouse.column, mouse.row)
                     }
@@ -454,10 +459,13 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
             _ => continue,
         };
         stale = true;
+        if scroll != drawn.scroll {
+            place = None;
+        }
         if let Some(room) = to.and_then(|to| rooms.get(to)) {
             // A room opens at its latest post.
             if open.as_ref() != Some(&(room.repo.clone(), room.topic.clone())) {
-                scroll = 0;
+                (scroll, place) = (0, None);
             }
             open = Some((room.repo.clone(), room.topic.clone()));
         }
