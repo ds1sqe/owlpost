@@ -10,7 +10,7 @@ use ratatui::text::{Line as Row, Span};
 use ratatui::widgets::{Block, Paragraph};
 use unicode_segmentation::UnicodeSegmentation;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::rooms::{Post, Room, Thread};
 use crate::util;
@@ -73,7 +73,8 @@ pub struct Scene<'a> {
     pub store: String,
     /// What there is to say of the remotes that do not answer.
     pub away: String,
-    pub agents: usize,
+    /// Who is here, as `owl ls` has it.
+    pub here: &'a HashSet<String>,
     pub posts: &'a [Post],
     pub rooms: &'a [Room],
     /// Those that are listed, by their place in `rooms`. The others are
@@ -482,7 +483,7 @@ fn fold_row(scene: &Scene, thread: &Thread, open: bool, width: usize) -> Row<'st
         return Row::from(Span::styled(cut(&format!("▾ {count}"), width), dim()));
     }
     let newest = &scene.posts[answers().max().expect("a thread that folds has answers")];
-    let unread = answers().filter(|index| scene.posts[*index].unread() > 0);
+    let unread = answers().filter(|index| scene.posts[*index].waits(scene.here));
     let unread = match unread.count() {
         0 => String::new(),
         n => format!("●{n}  "),
@@ -521,7 +522,7 @@ fn header_row(scene: &Scene, width: usize) -> Row<'static> {
     let badge = " owlpost ";
     let counts = format!(
         " {} agents  {} messages  {unread} unread",
-        scene.agents,
+        scene.here.len(),
         scene.posts.len(),
     );
     let live = format!("   live {}", &local(scene.now, scene.zone)[11..19]);
@@ -930,8 +931,8 @@ mod tests {
 
     use super::*;
     use crate::view::rooms::{
-        self, Places,
-        tests::{agent, post},
+        Places,
+        tests::{agent, counted, everybody, post},
     };
 
     /// The screen as lines of text.
@@ -1132,7 +1133,7 @@ mod tests {
             store: "~/.local/share/owlpost".into(),
             away: String::new(),
             notes: &[],
-            agents: 3,
+            here: Box::leak(Box::new(everybody(posts))),
             posts,
             rooms,
             shown: Vec::leak((0..rooms.len()).collect()),
@@ -1152,7 +1153,7 @@ mod tests {
     #[test]
     fn a_room_reads_as_a_conversation() {
         let (posts, places, people) = talk();
-        let rooms = rooms::rooms(&posts, &places);
+        let rooms = counted(&posts, &places);
         let open = rooms.iter().position(|room| room.topic == "login").unwrap();
         let (buffer, drawn) = paint(&scene(&posts, &rooms, &people, open), 120, 60);
         let screen = text(&buffer).join("\n");
@@ -1241,7 +1242,7 @@ mod tests {
             said(day, "b", "a", 60, false),
         ];
         let places = Places::default();
-        let rooms = rooms::rooms(&posts, &places);
+        let rooms = counted(&posts, &places);
         let mut scene = scene(&posts, &rooms, &[], 0);
         scene.zone = 0;
         let (rows, folds) = room_text(&scene, 60);
@@ -1303,7 +1304,7 @@ mod tests {
     #[test]
     fn what_was_clicked_stays_where_it_is() {
         let (posts, places, people) = talk();
-        let rooms = rooms::rooms(&posts, &places);
+        let rooms = counted(&posts, &places);
         let open = rooms.iter().position(|room| room.topic == "login").unwrap();
         let none = HashMap::new();
         let mut scene = scene(&posts, &rooms, &people, open);
@@ -1342,7 +1343,7 @@ mod tests {
         posts.extend((2..=9).map(|at| said(at, 1)));
         posts.extend((10..=30).map(|at| said(at, 0)));
         let look = |posts: &[Post], open: bool, scroll, place: Option<&Place>| {
-            let rooms = rooms::rooms(posts, &Places::default());
+            let rooms = counted(posts, &Places::default());
             let mut scene = scene(posts, &rooms, &[], 0);
             let opened = HashMap::from([(posts[0].id.clone(), open)]);
             (scene.opened, scene.scroll, scene.place) = (&opened, scroll, place);
@@ -1368,7 +1369,7 @@ mod tests {
         let (folded, _) = look(&posts, false, 6, answers.place.as_ref());
         assert!(folded.iter().any(|row| row.contains("▸ 9 replies")));
         let at = (posts[2].id.clone(), 1);
-        let rooms = rooms::rooms(&posts, &Places::default());
+        let rooms = counted(&posts, &Places::default());
         let mut scene = scene(&posts, &rooms, &[], 0);
         let none = HashMap::new();
         scene.opened = &none;
@@ -1419,7 +1420,7 @@ mod tests {
     #[test]
     fn a_quiet_room_is_counted_not_listed() {
         let (posts, places, people) = talk();
-        let rooms = rooms::rooms(&posts, &places);
+        let rooms = counted(&posts, &places);
         let at = |topic: &str| rooms.iter().position(|room| room.topic == topic);
         let mut scene = scene(&posts, &rooms, &people, 0);
         let shown = [at("login").unwrap(), at("port").unwrap()];
@@ -1453,7 +1454,7 @@ mod tests {
     #[test]
     fn a_long_room_scrolls_and_a_small_terminal_holds() {
         let (posts, places, people) = talk();
-        let rooms = rooms::rooms(&posts, &places);
+        let rooms = counted(&posts, &places);
         let open = rooms.iter().position(|room| room.topic == "login").unwrap();
         let mut scene = scene(&posts, &rooms, &people, open);
         let (buffer, drawn) = paint(&scene, 80, 16);
@@ -1504,7 +1505,7 @@ mod tests {
                 *mailbox = long(mailbox);
             }
         }
-        let rooms = rooms::rooms(&posts, &places);
+        let rooms = counted(&posts, &places);
         let open = rooms.iter().position(|room| room.topic == "login").unwrap();
         let person = |name: &str| Person {
             name: name.into(),
@@ -1549,7 +1550,7 @@ mod tests {
         for post in &mut posts {
             post.task = format!("{}-of-the-feature-that-has-a-long-name", post.task);
         }
-        let rooms = rooms::rooms(&posts, &places);
+        let rooms = counted(&posts, &places);
         let top = |width| text(&paint(&scene(&posts, &rooms, &people, 0), width, 24).0)[0].clone();
         assert_eq!(
             top(80),
@@ -1577,7 +1578,7 @@ mod tests {
             ("999d".to_string(), "57y".to_string())
         );
         let (posts, places, people) = talk();
-        let mut rooms = rooms::rooms(&posts, &places);
+        let mut rooms = counted(&posts, &places);
         rooms[1].unread = 123_456;
         let screen = text(&paint(&scene(&posts, &rooms, &people, 0), 120, 40).0).join("\n");
         assert!(screen.contains(" ●99k│"), "{screen}");
@@ -1605,7 +1606,7 @@ mod tests {
     #[test]
     fn the_borders_between_the_panes_move() {
         let (posts, places, people) = talk();
-        let rooms = rooms::rooms(&posts, &places);
+        let rooms = counted(&posts, &places);
         let mut scene = scene(&posts, &rooms, &people, 0);
         let drawn = paint(&scene, 120, 42).1;
         assert_eq!(drawn.sizes, [40, 5, 11]);
@@ -1837,7 +1838,7 @@ mod tests {
     impl Reader {
         /// The screen as it is now, and what a click on it finds.
         fn look(&mut self) -> (Buffer, Drawn, Vec<Room>) {
-            let rooms = rooms::rooms(&self.posts, &self.places);
+            let rooms = counted(&self.posts, &self.places);
             let open = rooms.iter().position(|room| room.topic == self.topic);
             let open = open.unwrap_or(0);
             let newest = rooms[open].threads(&self.posts).pop().unwrap();

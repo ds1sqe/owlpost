@@ -61,6 +61,11 @@ listens now, ○ one that does not, with its unread mail and when it last
 listened. Those that are gone (`owl help ls`) come last. Below the open room
 runs the newest mail, whatever its room.
 
+The numbers of unread mail, at the top, beside a room (●2) and on a folded
+row, count messages that somebody who is here has not read, each once. Quiet
+mail (`owl help send`) waits for nobody and is in none of them, nor in the
+number of an agent. The agents at the top are those who are here.
+
 A quiet room is counted, not listed: one that had no mail for a day, unless
 two of its people are here. `a` lists all rooms. `o` lists only the rooms
 where two are online, and of their people only these. In the room of a task
@@ -291,6 +296,7 @@ fn people(
         .map(|name| {
             let unread = posts
                 .iter()
+                .filter(|post| !post.quiet)
                 .flat_map(|post| &post.copies)
                 .filter(|(mailbox, read)| *mailbox == name && read.is_none())
                 .count();
@@ -450,6 +456,7 @@ fn watch(
                         .is_some_and(|(source, name)| !crate::gone(&source.store, name))
                 })
                 .collect();
+            rooms::count(&mut rooms, &posts, &here);
             online = here
                 .iter()
                 .filter(|name| {
@@ -525,7 +532,7 @@ fn watch(
                         name => format!("remote {name}"),
                     }),
                 away: away(&sources),
-                agents: known.len(),
+                here: &here,
                 posts: &posts,
                 rooms: &rooms,
                 shown: &shown,

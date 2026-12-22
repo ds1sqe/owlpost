@@ -604,8 +604,8 @@ git init -q "$T/atlas"; vs=owlview-$$; sessions="$sessions $vs"
 A add atlas-lead cwd="$T/atlas"; A add atlas-w1 lead=atlas-lead; A add passer
 vq=$(owl atlas-lead send atlas-w1 question --task login -m "Which port?" --no-wake)
 owl atlas-w1 inbox >/dev/null
-owl atlas-w1 reply "$vq" -m "Take 4701." --no-wake >/dev/null
-owl passer send atlas-lead -m "Lunch at noon." --no-wake >/dev/null
+owl atlas-w1 reply "$vq" -m "Take 4701." >/dev/null 2>&1
+owl passer send atlas-lead -m "Lunch at noon." >/dev/null 2>&1
 # What is in the store: each file's name, size, inode and time of change,
 # to the nanosecond.
 snap() { (cd "$OWL_ROOT" && find . | sort | xargs stat -c '%n %s %i %y' | cksum); }
@@ -718,6 +718,17 @@ for n in lead w1 w2; do owl --as $n wait --timeout 1 >/dev/null 2>&1 & done; sle
 A set w1 state=stopped; view off; shows "login"; tmux send-keys -t "=$vs:" o
 shows "Rooms online 0, 1 not (o)"; ok1=$?; A set w1 state=; shows "Rooms online 1, 0 not (o)"; ok2=$?; vquit
 check "the room of a stopped worker is not online, whoever else is in it" '[ $ok1 -eq 0 ] && [ $ok2 -eq 0 ]'
+# What the numbers count.
+OWL_ROOT=$T/countroot; for n in lead w1 w2 w3; do A add $n; done
+bq=$(owl --as lead send all rebase -m "Master moved." 2>/dev/null)
+owl --as w3 inbox >/dev/null; owl --as w3 reply "$bq" -m "Will do." >/dev/null 2>&1
+view off; shows "4 agents  2 messages  1 unread"; ok1=$?; screen | grep -q "▸ general [^│]*●1 "; ok2=$?
+A set w1 state=stopped; A set w2 state=stopped; shows "2 agents  2 messages  0 unread"; ok3=$?; shot=$(screen)
+A set w1 state=; shows "3 agents  2 messages  1 unread"; ok4=$?
+check "a broadcast is one unread message, an ack none, and none is what only who is gone has not read" '[ "$ok1$ok2$ok3$ok4" = 0000 ] && ! grep -q "▸ general [^│]*●" <<<"$shot"'
+check "a post says all the same who has read it" 'grep -q "● 1/3 read" <<<"$shot"'
+owl --as lead send all -m "No answer needed." --no-wake >/dev/null; shows "3 agents  3 messages  1 unread"; ok1=$?; vquit
+check "quiet mail is in no count" '[ $ok1 -eq 0 ]'
 OWL_ROOT=$T/onlineroot
 OWL_ROOT=$T/awayroot A add me; OWL_ROOT=$T/awayroot owl remote add box "$OWL_ROOT" >/dev/null
 away=$T/awayroot/state/remotes/box; echo "url: $T/nowhere" > "$away/remote"
@@ -758,9 +769,9 @@ chmod +x "$T/ssh/ssh"
 near() { env PATH="$T/ssh:$PATH" OWL_ROOT="$T/nearroot" owl "$@"; }
 git init -q "$T/boxrepo"
 A add bob cwd="$T/boxrepo"; A add bob-w1 lead=bob
-bq=$(owl bob send bob-w1 question --task ship -m "Is it built?" --no-wake)
+bq=$(owl bob send bob-w1 question --task ship -m "Is it built?" 2>/dev/null)
 OWL_ROOT=$T/nearroot A add home
-OWL_ROOT=$T/nearroot owl home send home -m "Milk and eggs." --no-wake >/dev/null
+OWL_ROOT=$T/nearroot owl home send home -m "Milk and eggs." >/dev/null 2>&1
 # A far end that says hello and nothing more: it is waited for beside the
 # other checks.
 (near remote add mute > "$T/ssh/mute.out" 2>&1; echo "exit $?" >> "$T/ssh/mute.out") & mute=$!
@@ -791,7 +802,7 @@ check "a viewer that follows a remote changes nothing there" '[ "$(snap)" = "$fa
 # The connection is cut, and there is none for a while; meanwhile a letter
 # is written there and another is read.
 touch "$T/ssh/down"; kill "$(cat "$T/ssh/pid")"
-owl bob inbox >/dev/null; owl bob send bob-w1 --task ship -m "Ship it then." --no-wake >/dev/null
+owl bob inbox >/dev/null; owl bob send bob-w1 --task ship -m "Ship it then." >/dev/null 2>&1
 rshows "box away"; ok1=$?; near remote ls > "$T/ssh/ls"; shot=$(rscreen)
 check "a remote that does not answer is named with since when, and its mail stays" '[ $ok1 -eq 0 ] && grep -q "Built and green" <<<"$shot" && grep -q "  box: ssh does not get there (.*Connection refused)" "$T/ssh/ls"'
 rm "$T/ssh/down"; rshows "Ship it then"; sleep 1.5

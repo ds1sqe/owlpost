@@ -27,6 +27,8 @@ pub struct Post {
     pub refs: String,
     /// The text line by line. The first line is the headline.
     pub text: Vec<String>,
+    /// It asks for nothing and woke nobody.
+    pub quiet: bool,
     /// Each mailbox it lies in, and when it was read there (`None`:
     /// not yet).
     pub copies: Vec<(String, Option<u64>)>,
@@ -43,6 +45,14 @@ impl Post {
             .iter()
             .filter(|(_, read)| read.is_none())
             .count()
+    }
+
+    /// Whether it waits to be read: it is not quiet, and somebody who is
+    /// `here` has not read it. Who is gone will not.
+    pub fn waits(&self, here: &HashSet<String>) -> bool {
+        let unread =
+            |(mailbox, read): &(String, _)| Option::is_none(read) && here.contains(mailbox);
+        !self.quiet && self.copies.iter().any(unread)
     }
 }
 
@@ -127,6 +137,7 @@ fn posts<'a>(letters: impl Iterator<Item = &'a Letter>) -> Vec<Post> {
                 .lines()
                 .map(|line| plain(&line.replace('\t', "    ")))
                 .collect(),
+            quiet: m.quiet(),
             copies: vec![copy],
         });
     }
@@ -303,7 +314,7 @@ pub struct Room {
     pub topic: String,
     /// Where its posts are in the list of all posts, oldest first.
     pub posts: Vec<usize>,
-    /// Copies nobody has read yet.
+    /// How many of its posts wait to be read: see `count`.
     pub unread: usize,
     /// When its newest post was sent.
     pub last: u64,
@@ -429,6 +440,15 @@ impl Room {
     }
 }
 
+/// Count what waits to be read in each room by who is `here`, which
+/// changes without a new post.
+pub fn count(rooms: &mut [Room], posts: &[Post], here: &HashSet<String>) {
+    for room in rooms {
+        let its = room.posts.iter().filter_map(|index| posts.get(*index));
+        room.unread = its.filter(|post| post.waits(here)).count();
+    }
+}
+
 /// The posts as rooms. Repositories come in the order of their newest
 /// post, newest first, and so do the rooms of each.
 pub fn rooms(posts: &[Post], places: &Places) -> Vec<Room> {
@@ -453,7 +473,6 @@ pub fn rooms(posts: &[Post], places: &Places) -> Vec<Room> {
         });
         let room = &mut rooms[room];
         room.posts.push(index);
-        room.unread += post.unread();
         room.last = room.last.max(post.at);
     }
     let mut newest: HashMap<String, u64> = HashMap::new();
@@ -489,8 +508,22 @@ pub mod tests {
             re: String::new(),
             refs: String::new(),
             text: vec![format!("post {at}")],
+            quiet: false,
             copies: vec![(to.into(), read.then_some(at + 1))],
         }
+    }
+
+    /// Everybody who has mail.
+    pub fn everybody(posts: &[Post]) -> HashSet<String> {
+        let copies = posts.iter().flat_map(|post| &post.copies);
+        copies.map(|(mailbox, _)| mailbox.clone()).collect()
+    }
+
+    /// The rooms, with everybody here.
+    pub fn counted(posts: &[Post], places: &Places) -> Vec<Room> {
+        let mut rooms = rooms(posts, places);
+        count(&mut rooms, posts, &everybody(posts));
+        rooms
     }
 
     pub fn agent(name: &str, lead: &str, own: Option<&str>) -> Agent {
@@ -612,7 +645,7 @@ pub mod tests {
             post(40, "user", "lead", "", false),
             post(50, "nobody", "nowhere", "", true),
         ];
-        let rooms = rooms(&posts, &places);
+        let rooms = counted(&posts, &places);
         let shown: Vec<(&str, &str, usize, usize)> = rooms
             .iter()
             .map(|r| (r.repo.as_str(), r.title(), r.posts.len(), r.unread))
@@ -721,6 +754,28 @@ pub mod tests {
         assert!(!quiet(&[], 1000 + day) && quiet(&[], 1001 + day));
         assert!(quiet(&["lead", "w2"], 1001 + day));
         assert!(!quiet(&["lead", "w1"], 1001 + day));
+    }
+
+    #[test]
+    fn a_message_waits_once_for_who_is_here_and_not_when_it_is_quiet() {
+        let mut posts = vec![
+            post(1, "lead", "w*", "", false),
+            post(2, "w1", "lead", "", false),
+        ];
+        posts[0].copies = ["w1", "w2", "w3"].map(|name| (name.into(), None)).into();
+        let waiting = |posts: &[Post], here: &[&str]| {
+            let here = here.iter().map(|name| name.to_string()).collect();
+            let mut rooms = rooms(posts, &Places::default());
+            count(&mut rooms, posts, &here);
+            rooms[0].unread
+        };
+        assert_eq!(waiting(&posts, &["lead", "w1", "w2", "w3"]), 2);
+        assert_eq!(waiting(&posts, &["w3"]), 1);
+        assert_eq!(waiting(&posts, &[]), 0);
+        posts[0].copies[2].1 = Some(3);
+        assert_eq!(waiting(&posts, &["w3"]), 0);
+        posts[1].quiet = true;
+        assert_eq!(waiting(&posts, &["lead", "w1"]), 1);
     }
 
     #[test]
