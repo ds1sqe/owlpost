@@ -35,6 +35,7 @@ or `owl lane help <command>` explains one.
 | `owl status [<id>]` | who you are and what needs fixing; with an id: who has read it |
 | `owl ls [<name or pattern>] [-a]` | who is here; whom `'reovim-*'` would reach |
 | `owl rm <name>` | forgets an agent and its mail for good |
+| `owl open [<name or pattern>]` | what still waits for a reply: yours to give, and others' |
 | `owl log [--task T] [--agent A] [--full] [-f]` | every message, all mailboxes |
 | `owl lane start [<name>] <worktree> <task> <brief> [--kind codex\|claude] [--model <name>] [--trust]` | starts a worker lane and proves it can be woken |
 | `owl lane stop <name>` | quits the worker and closes the lane |
@@ -50,7 +51,8 @@ owl init          # I am <repo>-<worktree>; or: owl init <name>
 Then watch your mailbox. Claude Code: run `owl watch` under the Monitor
 tool with the longest timeout, and start it again each time it expires; a
 watch that starts again reports what arrived meanwhile. `owl status` says
-whether anything listens for you.
+whether anything listens for you, and how much is open: after a restart or
+a compacted context, `owl open` lists what you read but did not answer.
 
 Codex (inside the Codex session, so its thread is found):
 ```bash
@@ -251,7 +253,8 @@ On `done`:
    branch.
 4. Findings go back as `fix`. The worker applies it the way the brief
    says (amend, or a new commit) and sends `done` again.
-5. After the merge: redeploy if the project has a live instance, send
+5. After the merge: answer the `done` (`owl reply <done-id> --no-wake -m
+   "Merged as abc123."`), or it stays in `owl open`; redeploy if the project has a live instance, send
    `rebase` to workers waiting on this merge, keep the record
    (`owl log --task <task> --full > <records>/<task>-messages.md` plus
    `report.md`), then `owl lane stop <name>` (the lane leaves `owl ls`;

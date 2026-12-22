@@ -129,6 +129,35 @@ inbox lead >/dev/null; sa=$(owl w1 reply "$ws" -m "Stopped." 2>/dev/null)
 check "the ack to a stop is reported at once" '[ "$(watch lead)" = "inbox lead: 1 new (w1 ack ${sa:0:8})" ]'
 inbox lead >/dev/null
 
+# #5: what still waits for a reply, seen from both sides.
+A add op-lead; A add op-w lead=op-lead
+opened() { owl "$1" open "${@:2}" | grep -oE "^waits for .*|\[ [0-9a-f]{8} \]" | tr -d "[] " | tr "\n" " "; }
+check "with nothing open, open says so and exits 0" '[ "$(owl op-w open)" = "nothing is open for op-w" ] && ! owl op-w status | grep -q "^open "'
+row() { # kind sender receiver: listed on both sides, read or not, until the reply
+  local id re=; case $1 in answer) re="--re $(send "$3" "$2" note <<<"what it answers")";; esac
+  id=$(send "$2" "$3" "$1" --task to $re <<<"a $1"); inbox "$3" >/dev/null; local s=${id:0:8}
+  [ "$(opened "$3")" = "waitsforme $s " ] && [ "$(opened "$2")" = "waitsforothers $s " ] &&
+    owl "$2" status | grep -qx "open    1  (see: owl open)" || return 1
+  owl "$2" reply "$id" -m "not mine to close" 2>/dev/null
+  send "$2" "$3" note --re "$id" <<<"nor by its sender" >/dev/null; [ "$(opened "$3")" = "waitsforme $s " ] || return 1
+  owl "$3" reply "$id" -m "taken" --no-wake >/dev/null
+  # The reply to a question is an answer, which waits for its ack.
+  if [ "$1" = question ]; then a=$(opened "$2"); a=${a#waitsforme }; owl "$2" reply "${a% }" -m "ok" >/dev/null; fi
+  [ -z "$(opened "$2")$(opened "$3")" ]; }
+for k in question done blocked; do check "a $k is open until its reply" "row $k op-w op-lead"; done
+for k in answer fix rebase stop; do check "a(n) $k is open until its ack" "row $k op-lead op-w"; done
+h=$(send op-lead op-w hello <<<"hi"); send op-w op-lead hello-ack --re "$h" <<<"hi" >/dev/null; n=$(send op-lead op-w note <<<"n"); send op-w op-lead ack --re "$n" <<<"ok" >/dev/null
+send op-lead 'op-*' question <<<"anyone?" >/dev/null
+check "a note, an ack, a hello and a broadcast wait for nothing" '[ -z "$(opened op-w)$(opened op-lead)" ]'
+d1=$(send op-w op-lead done --task d <<<"first"); d2=$(send op-w op-lead done --task d <<<"second"); d3=$(send op-w op-lead done --task e <<<"another task")
+check "a newer done closes the older one of its task" '[ "$(opened op-lead)" = "waitsforme ${d2:0:8} ${d3:0:8} " ]'
+check "open takes a name or a pattern, as ls does" 'owl lead open "op-*" | grep -qE "^  \[ op-w -> op-lead \]\[ [0-9]+s ago \]\[ ${d2:0:8} \] done\(d\): second$" && [ "$(opened lead op-w)" = "waitsforothers ${d2:0:8} ${d3:0:8} " ]; owl lead open "nobody-*" 2>/dev/null; [ $? -eq 2 ]'
+owl lane stop op-w >/dev/null
+check "lane stop closes what its lane had open" '[ -z "$(opened op-lead)" ]'
+A set op-w state=ok; d4=$(send op-w op-lead done --task d <<<"third")
+check "also when it starts again, which opens only what is new" '[ "$(opened op-lead)" = "waitsforme ${d4:0:8} " ]'
+A rm op-w 2>/dev/null; A set op-w state=stopped; A rm op-w
+
 # Integration smoke: question -> answer -> ack through inboxes only.
 q=$(send w1 lead question --task t1 --refs "plan:t1,file:src/a.rs:40" <<<"port 4700 or 4701?")
 got=$(inbox lead)

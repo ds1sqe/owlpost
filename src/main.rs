@@ -45,7 +45,7 @@ mod view {
     }
 }
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Read};
 use std::path::Path;
 use std::process::ExitCode;
@@ -240,6 +240,11 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
                     ctx.me.as_ref().map(|(name, from)| (name.as_str(), *from)),
                 ),
             }
+        }
+        "open" => {
+            let a = parse(&[], &[])?;
+            a.at_most(1)?;
+            open(&Ctx::new(&a), a.pos.first())
         }
         "log" => {
             let a = parse(&["--task", "--agent"], &["--full", "-f"])?;
@@ -755,18 +760,14 @@ fn whole(raw: &str) -> String {
 /// wrote what it answers and that message's first line; pointers; the
 /// rest of the text, quoted. A one-line message is one line.
 fn show(store: &Store, m: &Message) -> String {
-    let age = util::age(util::now().saturating_sub(util::mtime_secs(&m.path)));
-    let mut text = format!("[ {} ][ {age} ago ][ {} ]", m.from, m.short());
-    if m.addr != m.to {
-        text += &format!("[ to {} ]", m.addr);
-    }
-    let scope = if m.task.is_empty() {
+    let cast = if m.addr == m.to {
         String::new()
     } else {
-        format!("({})", m.task)
+        format!("[ to {} ]", m.addr)
     };
-    let mut lines = m.body().lines().skip_while(|l| l.trim().is_empty());
-    text += &format!(" {}{scope}: {}", m.kind, lines.next().unwrap_or("").trim());
+    let mut text = headline(m, &m.from, &cast);
+    let lines = m.body().lines().skip_while(|l| l.trim().is_empty());
+    let lines = lines.skip(1);
     if !m.re.is_empty() {
         text += &match store.find(&m.re).first() {
             Some(asked) => {
@@ -794,6 +795,104 @@ fn show(store: &Store, m: &Message) -> String {
         text += format!("\n> {line}").trim_end();
     }
     text
+}
+
+/// The first line of a message as it is shown, `who` in its first bracket.
+fn headline(m: &Message, who: &str, more: &str) -> String {
+    let age = util::age(util::now().saturating_sub(util::mtime_secs(&m.path)));
+    let scope = if m.task.is_empty() {
+        String::new()
+    } else {
+        format!("({})", m.task)
+    };
+    let mut lines = m.body().lines().map(str::trim);
+    let first = lines.find(|l| !l.is_empty()).unwrap_or("");
+    format!(
+        "[ {who} ][ {age} ago ][ {} ]{more} {}{scope}: {first}",
+        m.short(),
+        m.kind
+    )
+}
+
+/// Every message that still waits for a reply of whom it was sent to,
+/// oldest first. The mail itself says so: a reply names what it answers.
+/// A newer `done` of a task takes the place of the older one, and what an
+/// agent had open ends with it: when its lane was stopped (`stopped`, a
+/// message stamp, in its record), or it was forgotten.
+// ponytail: reads every message of the store, as `log` does. An index by
+// id when that is felt.
+fn waiting(store: &Store) -> Vec<Message> {
+    let ended: HashMap<String, String> = store
+        .agents()
+        .into_iter()
+        .map(|name| {
+            let at = store.get(&name, "stopped");
+            // Stopped by an owl that wrote no time: all it had is over.
+            let at = if at.is_empty() && gone_for_good(store, &name) {
+                "~".to_string()
+            } else {
+                at
+            };
+            (name, at)
+        })
+        .collect();
+    let paths = store.all_paths();
+    let mail: Vec<Message> = paths.iter().filter_map(|path| store.read(path)).collect();
+    let talk = |m: &Message| (m.from.clone(), m.to.clone(), m.task.clone());
+    let (mut replied, mut done) = (HashSet::new(), HashMap::new());
+    for m in &mail {
+        replied.insert((m.re.clone(), m.from.clone()));
+        if m.kind == "done" && !m.task.is_empty() {
+            done.insert(talk(m), m.id.clone());
+        }
+    }
+    let lives = |name: &str, m: &Message| ended.get(name).is_some_and(|at| *at < m.name);
+    let waits = |m: &Message| {
+        let asks = matches!(
+            m.kind.as_str(),
+            "question" | "done" | "blocked" | "answer" | "fix" | "rebase" | "stop"
+        );
+        asks && m.addr == m.to
+            && !replied.contains(&(m.id.clone(), m.to.clone()))
+            && (m.kind != "done" || done.get(&talk(m)).is_none_or(|last| *last == m.id))
+            && lives(&m.from, m)
+            && lives(&m.to, m)
+    };
+    mail.into_iter().filter(waits).collect()
+}
+
+/// What waits for me and what I wait for; or whoever `who` names.
+fn open(ctx: &Ctx, who: Option<&String>) -> Result<u8> {
+    let me = match who {
+        Some(who) if !ctx.store.agents().iter().any(|name| names(who, name)) => {
+            return Err(nobody(who));
+        }
+        Some(who) => who,
+        None => ctx.me()?,
+    };
+    let (mine, others): (Vec<Message>, Vec<Message>) = waiting(&ctx.store)
+        .into_iter()
+        .filter(|m| names(me, &m.to) || names(me, &m.from))
+        .partition(|m| names(me, &m.to));
+    if mine.is_empty() && others.is_empty() {
+        out!("nothing is open for {me}");
+    }
+    let title = if who.is_some() { me } else { "me" };
+    for (title, mail, theirs) in [(title, &mine, true), ("others", &others, false)] {
+        if !mail.is_empty() {
+            out!("waits for {title}");
+        }
+        for m in mail {
+            // The other side of it; with a pattern either may be anyone.
+            let other = match theirs {
+                _ if is_broadcast(me) => format!("{} -> {}", m.from, m.to),
+                true => m.from.clone(),
+                false => m.to.clone(),
+            };
+            out!("  {}", headline(m, &other, ""));
+        }
+    }
+    Ok(0)
 }
 
 /// What a watch does when mail has come.
@@ -875,6 +974,11 @@ fn status(store: &Store, me: Option<(&str, &str)>) -> Result<u8> {
                     ""
                 }
             );
+            let mut open = waiting(store);
+            open.retain(|m| m.from == me || m.to == me);
+            if !open.is_empty() {
+                out!("open    {}  (see: owl open)", open.len());
+            }
             // Listening is how mail reaches an agent; what its record names
             // is only the fallback for when it does not.
             let beat = store.last_beat(me);

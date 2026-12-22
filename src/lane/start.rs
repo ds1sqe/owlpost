@@ -647,6 +647,11 @@ pub fn stop(store: &Store, name: &str) -> Vec<String> {
             Err(e) => eprintln!("warning: could not remove the Stop hook of {name}: {e}"),
         }
     }
+    // What it had open ends here, also when a lane of its name starts anew
+    // (`owl open`). Written last: it may have sent something as it quit.
+    if store.registered(name) {
+        let _ = store.put(name, &[("stopped", &util::stamp_now())]);
+    }
     did.push(format!("stopped {name}"));
     did
 }

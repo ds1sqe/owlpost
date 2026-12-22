@@ -33,6 +33,7 @@ owl reply 5f5e57b3 -m "4700."             # answer a message I received
 owl inbox -w                              # wait for mail, print it
 owl ls                                    # who is here
 owl status 5f5e57b3                       # who has read it
+owl open                                  # what still waits for a reply
 
 owl view                                  # for you: the mail as chat rooms
 ```

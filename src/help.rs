@@ -25,6 +25,7 @@ Mail
   reply <id> ...     answer a message: to whom, which kind and task follow from it
   inbox [-w]         print my unread mail, oldest first, and mark it read
   wait               block until I have unread mail
+  open [<name>]      what still waits for a reply: mine to give, or others'
   log                every message in every mailbox, oldest first
   status [<id>]      who am I and what needs fixing; with an id: who has read it
   ls [<name>] [-a]   who is here, or whom 'reovim-*' would reach
@@ -161,7 +162,7 @@ Mail
 
 owl also reads TMUX and TMUX_PANE, to know its pane.";
 
-pub const COMMANDS: [Command; 11] = [
+pub const COMMANDS: [Command; 12] = [
     Command {
         name: "init",
         usage: "owl init [<name>] [--wait <seconds>] [--no-bind] [--lead <agent>]",
@@ -201,7 +202,7 @@ Examples:
         usage: "owl status [<id>]",
         detail: "\
 Without an id: the folders in use, who you are and how owl found that out,
-your unread count, and whether anything listens for your mail. Each problem
+your unread count, what is open (`owl open`), and whether anything listens for your mail. Each problem
 comes with the command that fixes it.
 
 With a message id (or the start of one): who sent it to whom, and whether it
@@ -354,6 +355,34 @@ Claude Code: run it under the Monitor tool and start it again when it expires.
 While it runs you count as reachable.",
     },
     Command {
+        name: "open",
+        usage: "owl open [<name or pattern>]",
+        detail: "\
+What still waits for a reply, oldest first: what waits for you, then what you
+wait for. A message that was read is not dealt with, so a session that starts
+again looks here. It only reads.
+
+  waits for me
+    [ proj-try-21 ][ 2h ago ][ 5f5e57b3 ] done(21): ready for review
+  waits for others
+    [ proj-nav-12 ][ 25m ago ][ 1a2b3c4d ] rebase(12): master moved: rebase
+
+  question, done, blocked      wait for a reply
+  answer, fix, rebase, stop    wait for the ack
+  anything else, any broadcast waits for nothing
+
+Any reply of whom it was sent to closes it: `owl reply 5f5e57b3 -m \"Merged as
+abc123.\"` is how a lead takes a `done`. A newer `done` of the same task closes
+the older one, and `owl lane stop` all that its lane had open.
+
+  <name or pattern>   look as another agent, or as everyone whose name fits
+                      'proj-*'. When there is none, the exit code is 2.
+
+Examples:
+  owl open
+  owl open 'proj-*'",
+    },
+    Command {
         name: "log",
         usage: "owl log [--task <t>] [--agent <a>] [--full] [-f]",
         detail: "\
@@ -414,12 +443,13 @@ ended) needs no rm: `owl ls` leaves it out by itself, and its mail stays for
         usage: "owl agent ls [<name or pattern>] [-a]\n       owl agent add <name> [key=value ...]\n       owl agent set <name> key=value ...\n       owl agent get <name> <key>\n       owl agent rm <name>",
         detail: "\
 The record of each agent is a list of `key: value` lines. owl itself keeps
-owner, cwd, pane, tmux, wait and state there, and reads two more:
+owner, cwd, pane, tmux, wait and state there, and reads these:
 
   notify   the add-on that wakes the agent when mail arrives and it is not
            listening (`lane`). The add-on writes it, and `owl init` clears it:
            a wake-up belongs to the session it was set up for.
   state    stopped or failed means the agent is gone.
+  stopped  when its lane was stopped: `owl open` lists nothing from before.
   lead     the agent that answers for this one: `owl status` of the lead
            lists it when it has stopped reading its mail, and an add-on may
            tell the lead so. `owl init --lead` writes it.

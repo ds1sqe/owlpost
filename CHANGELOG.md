@@ -20,6 +20,11 @@
   listens. It is read with the next mail, and the line for that counts
   it: `inbox lead: 1 new (worker question 5f5e57b3), 3 quiet`. The `ack`
   to a `stop` is reported at once, as before.
+- `owl open [<name or pattern>]` lists what still waits for a reply,
+  read or not: questions, `done` and `blocked` nobody answered, orders
+  nobody acknowledged. Any reply closes one, a newer `done` closes the
+  older one of its task, and `owl lane stop` what its lane had open.
+  `owl status` says how many there are.
 
 ## 0.5.0 (2026-12-22)
 - `owl log --agent` and `owl ls` take a name pattern, quoted, as

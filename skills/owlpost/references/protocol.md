@@ -150,6 +150,13 @@ Delivery is at least once.
   quiet`). The watchdog neither wakes for it nor reports it. An `ack` and
   a `hello-ack` are quiet, except the `ack` to a `stop`, which the lead
   waits for; `--no-wake` makes any other message quiet.
+- Read is not dealt with. A message is **open** until whom it was sent to
+  has replied to it (`In-Reply-To`): a `question`, `done` or `blocked`
+  until any reply, an `answer`, `fix`, `rebase` or `stop` until the `ack`.
+  Other kinds and broadcasts are never open. A newer `done` of the same
+  task closes the older one, and the end of a lane what it had open (the
+  record's `stopped` holds the time). `owl open` lists them; a lead
+  answers a `done` once it is merged.
 - Acting twice on `fix`, `rebase` or `stop` must be harmless.
 
 ## Wake-ups
