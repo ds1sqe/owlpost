@@ -580,6 +580,19 @@ tmux send-keys -t "=$vs:" 0; sleep 0.5; w3=$(wide)
 check "a border is dragged, or moved by a key, and 0 puts it back" '[ "$w0" -gt 0 ] && [ "$w1" -eq $((w0 + 20)) ] && [ "$w2" -eq $((w1 - 2)) ] && [ "$w3" -eq "$w0" ]'
 tmux send-keys -t "=$vs:" -l $'\033[<64;60;8M'; tmux send-keys -t "=$vs:" PageUp; sleep 2.5
 check "the viewer changes nothing in the store: not when it opens, not for a key, a click or the wheel" '[ "$opened" = "$first" ] && [ "$(snap)" = "$before" ]'
+# The login room's mail grows old and its worker stops: with one of its two
+# people gone, nothing goes on there. The viewer reads a file once, so it is
+# opened again to see the new times.
+tmux send-keys -t "=$vs:" q
+for _ in $(seq 10); do tmux has-session -t "=$vs" 2>/dev/null || break; sleep 0.5; done
+find "$OWL_ROOT/mail" -type f -exec grep -lx "X-Owl-Task: login" {} + | xargs touch -d "2 days ago"
+view off; shows "│  login "; shot=$(screen)
+check "an old room is listed while two of its people are here" 'grep -qE "│  login +2d" <<<"$shot"'
+A set atlas-w1 state=stopped; A set passer state=stopped; shows "1 quiet"; shot=$(screen)
+check "a quiet room is counted, not listed" 'grep -q "Rooms 1, 1 quiet (a)" <<<"$shot" && ! grep -q "│  login " <<<"$shot"'
+tmux send-keys -t "=$vs:" a; shows "│  login "; shot=$(screen)
+check "a lists the quiet rooms too" 'grep -q "Rooms 2 " <<<"$shot" && grep -q "│  login " <<<"$shot"'
+A set atlas-w1 state=; A set passer state=
 tmux send-keys -t "=$vs:" q
 for _ in $(seq 10); do tmux has-session -t "=$vs" 2>/dev/null || break; sleep 0.5; done
 check "q ends the viewer" '! tmux has-session -t "=$vs" 2>/dev/null'

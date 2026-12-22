@@ -8,7 +8,7 @@
 mod rooms;
 mod ui;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::sync::Arc;
@@ -58,12 +58,17 @@ another room, or gone.
 
 On the left are the rooms and the people of the open one: ● is an agent that
 listens now, ○ one that does not, with its unread mail and when it last
-listened. Below the open room runs the newest mail, whatever its room.
+listened. Those that are gone (`owl help ls`) come last. Below the open room
+runs the newest mail, whatever its room.
+
+A quiet room is counted, not listed: one that had no mail for a day, unless
+two of its people are here. `a` lists all rooms.
 
 It only reads. Nothing is marked read, and no agent is woken.
 
   ↑ ↓ (k j)          the room above, below
   tab, shift-tab     the next repository, the one before
+  a                  list the quiet rooms too, or leave them out again
   PgUp PgDn          scroll the open room
   Home End           its start, its end
   f                  unfold all its answers, or fold them
@@ -205,10 +210,19 @@ fn agents(store: &Store, folders: &mut HashMap<String, Option<String>>) -> Vec<A
         .collect()
 }
 
-/// The people of a room as the store knows them now. A name on a message
-/// is whatever its file says, so only an agent of the store is looked up.
-fn people(store: &Store, room: &Room, mail: &Mail, known: &[Agent]) -> Vec<Person> {
-    room.people(&mail.posts)
+/// The people of a room as the store knows them now, those who are `here`
+/// first. A name on a message is whatever its file says, so only an agent
+/// of the store is looked up.
+fn people(
+    store: &Store,
+    room: &Room,
+    mail: &Mail,
+    known: &[Agent],
+    here: &HashSet<String>,
+) -> Vec<Person> {
+    let mut names = room.people(&mail.posts);
+    names.sort_by_key(|name| !here.contains(name));
+    names
         .into_iter()
         .map(|name| {
             let unread = mail
@@ -254,6 +268,10 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
     let mut mail = Mail::default();
     let mut folders = HashMap::new();
     let (mut known, mut rooms): (Vec<Agent>, Vec<Room>) = (Vec::new(), Vec::new());
+    // Who is here, as `owl ls` has it, and for each room whether it is
+    // quiet. Those are listed only with `all`.
+    let (mut here, mut quiet, mut all) = (HashSet::new(), Vec::new(), false);
+    let mut shown: Vec<usize> = Vec::new();
     let (mut looked, mut looks) = (None::<Instant>, 0u64);
     // The open room, by what it is: the list moves as mail comes in.
     let mut open: Option<(String, String)> = None;
@@ -288,6 +306,16 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                 known = agents;
                 rooms = rooms::rooms(&mail.posts, &Places::of(&known));
             }
+            here = known
+                .iter()
+                .map(|agent| agent.name.clone())
+                .filter(|name| !crate::gone(store, name))
+                .collect();
+            let now = util::now();
+            quiet = rooms
+                .iter()
+                .map(|room| room.quiet(&mail.posts, &here, now))
+                .collect();
             // The clock and the ages have moved on in any case.
             stale = true;
         }
@@ -308,6 +336,10 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                     0
                 }
             };
+            // The open room is listed, quiet or not.
+            shown = (0..rooms.len())
+                .filter(|index| all || *index == at || !quiet[*index])
+                .collect();
             // The talk that goes on is open. It stays so when another one
             // gets newer mail: nothing folds while it is read.
             let threads = rooms.get(at).map(|room| room.threads(&mail.posts));
@@ -317,13 +349,14 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
             }
             let people = rooms
                 .get(at)
-                .map(|room| people(store, room, &mail, &known))
+                .map(|room| people(store, room, &mail, &known, &here))
                 .unwrap_or_default();
             let scene = Scene {
                 store: short(&store.mail),
                 agents: known.len(),
                 posts: &mail.posts,
                 rooms: &rooms,
+                shown: &shown,
                 open: at,
                 people: &people,
                 opened: &opened,
@@ -344,19 +377,19 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
         // The first room of the repository `step` away from the open one.
         let repository = |step: isize| {
             let mut firsts: Vec<usize> = Vec::new();
-            for (index, room) in rooms.iter().enumerate() {
-                if index == 0 || rooms[index - 1].repo != room.repo {
-                    firsts.push(index);
+            for index in &shown {
+                let above = firsts.last().map(|first| &rooms[*first].repo);
+                if above != Some(&rooms[*index].repo) {
+                    firsts.push(*index);
                 }
             }
             let here = firsts.iter().rposition(|first| *first <= at).unwrap_or(0);
             let there = (here as isize + step).rem_euclid(firsts.len().max(1) as isize);
             firsts.get(there as usize).copied().unwrap_or(0)
         };
-        let (above, below) = (
-            at.saturating_sub(1),
-            (at + 1).min(rooms.len().saturating_sub(1)),
-        );
+        let row = shown.iter().position(|index| *index == at).unwrap_or(0);
+        let above = shown.get(row.saturating_sub(1)).copied().unwrap_or(at);
+        let below = shown.get(row + 1).copied().unwrap_or(at);
         let mut resize = |edge: Edge, from: u16, by: i16| {
             sizes[edge as usize] = Some(from.saturating_add_signed(by));
             None
@@ -387,6 +420,10 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                 }
                 KeyCode::End => {
                     scroll = 0;
+                    None
+                }
+                KeyCode::Char('a') => {
+                    all = !all;
                     None
                 }
                 // All threads of the room; one of them is for the mouse.

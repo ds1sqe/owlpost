@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+- `owl view` lists the rooms where something goes on. One that had no
+  mail for a day is counted, not listed, unless two of its people are
+  here; `a` lists all. The people who are here come first.
+- Scrolled up in a long message of `owl view`, a wider pane keeps you in
+  it instead of going back to its first line, and with the gap between
+  two talks at the top the view follows the lower one.
+
 ## 0.5.0 (2026-12-22)
 - `owl log --agent` and `owl ls` take a name pattern, quoted, as
   `owl send` does. `owl ls 'reovim-*'` says whom a broadcast would

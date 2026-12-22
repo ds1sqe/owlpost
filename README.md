@@ -152,15 +152,17 @@ terminal as chat rooms and keeps them up to date:
   sender has none, or has agents of several below it, in that of whom
   it was sent to. Where that is as open, the first of them by name says
   where, so a talk stays in one room.
+- A quiet room is counted, not listed: one that had no mail for a day,
+  unless two of its people are here. `a` lists them all.
 - A post says when it was sent, who wrote to whom, what kind it is and
   whether it was read (`✓`, or `●` for not yet), then its text. Under a
   broadcast are the agents it reached, each with its mark.
 - Answers are a tree below what they answer. The talk that goes on is
   open; older ones are folded into one row that says how many answers
   there are and what the newest says. A click unfolds one, `f` all.
-- Beside the open room are the people in it: who listens now, who has
-  mail unread and when each last listened. Below it runs the newest
-  mail, whatever its room.
+- Beside the open room are the people in it, those who are here first:
+  who listens now, who has mail unread and when each last listened.
+  Below it runs the newest mail, whatever its room.
 
 ![The room of a task: its posts with the answers below them, the people in it, and the newest mail of all rooms](docs/view.png)
 

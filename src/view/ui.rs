@@ -63,6 +63,9 @@ pub struct Scene<'a> {
     pub agents: usize,
     pub posts: &'a [Post],
     pub rooms: &'a [Room],
+    /// Those that are listed, by their place in `rooms`. The others are
+    /// quiet.
+    pub shown: &'a [usize],
     /// The room that is open: its place in `rooms`.
     pub open: usize,
     pub people: &'a [Person],
@@ -528,12 +531,13 @@ fn room_name(room: &Room) -> String {
     }
 }
 
-/// The rooms under their repositories, the room each row stands for, and
-/// which row the open one is.
+/// The listed rooms under their repositories, the room each row stands
+/// for, and which row the open one is.
 fn room_rows(scene: &Scene, width: usize) -> (Vec<Row<'static>>, Vec<Option<usize>>, usize) {
     let (mut rows, mut stands_for, mut open_row) = (Vec::new(), Vec::new(), 0);
     let mut repo: Option<&str> = None;
-    for (index, room) in scene.rooms.iter().enumerate() {
+    for &index in scene.shown {
+        let room = &scene.rooms[index];
         if repo != Some(room.repo.as_str()) {
             repo = Some(&room.repo);
             stands_for.push(None);
@@ -674,11 +678,13 @@ impl RoomRows {
         self.posts.push(post);
     }
 
-    /// Where a post's row is; the post's first, when it has no such row.
+    /// Where a post's row is. One that has fewer rows now, as in a wider
+    /// pane, is at its last; one that is folded, at its thread's row for
+    /// that.
     fn find(&self, post: usize, row: usize) -> Option<usize> {
         let start = *self.starts.get(&post)?;
-        let there = self.posts.get(start + row) == Some(&post);
-        Some(if there { start + row } else { start })
+        let rows = self.posts[start..].iter().take_while(|of| **of == post);
+        Some(start + row.min(rows.count().saturating_sub(1)))
     }
 }
 
@@ -706,6 +712,11 @@ fn open_rows(scene: &Scene, room: &Room, width: usize) -> RoomRows {
             .map(|(_, depth)| (*depth).min(width / (4 * STEP)))
             .collect();
         let shows = if open { thread.len() } else { 1 };
+        // The gap between two threads goes with the lower one: with the
+        // gap at the top of the pane, that is the one in sight.
+        if !rows.rows.is_empty() {
+            rows.push(first, Row::default());
+        }
         for (((index, depth), level), [above, head, below]) in
             thread.iter().zip(&levels).zip(guides(&levels)).take(shows)
         {
@@ -742,7 +753,6 @@ fn open_rows(scene: &Scene, room: &Room, width: usize) -> RoomRows {
                 }
             }
         }
-        rows.push(thread[shows - 1].0, Row::default());
     }
     rows
 }
@@ -768,7 +778,7 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
     // No wider than the 80 columns a terminal starts with.
     frame.render_widget(
         Paragraph::new(
-            "q quit  ↑↓/click room  tab repo  PgUp/Dn scroll  f replies  <>-+[]/drag size",
+            "q quit  ↑↓/click room  tab repo  a all  PgUp/Dn scroll  f replies  <>-+[] size",
         )
         .style(dim()),
         keys,
@@ -813,7 +823,11 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
         panes: [rooms, people, open, latest],
         ..Drawn::default()
     };
-    pane(frame, rooms, format!(" Rooms {} ", scene.rooms.len()), rows);
+    let title = match scene.rooms.len() - scene.shown.len() {
+        0 => format!(" Rooms {} ", scene.shown.len()),
+        quiet => format!(" Rooms {}, {quiet} quiet (a) ", scene.shown.len()),
+    };
+    pane(frame, rooms, title, rows);
 
     let space = inner(people);
     let rows = people_rows(scene, space.width as usize, space.height as usize);
@@ -1081,6 +1095,7 @@ mod tests {
             agents: 3,
             posts,
             rooms,
+            shown: Vec::leak((0..rooms.len()).collect()),
             open,
             people,
             opened: Box::leak(Box::new(all_open(posts))),
@@ -1206,7 +1221,6 @@ mod tests {
                 "│  ── 2026-12-22 ──",
                 "└─ 08:00 b → a  note ●",
                 "         at 86400",
-                "",
             ]
         );
         let folding: Vec<usize> = (0..folds.len()).filter(|at| folds[*at].is_some()).collect();
@@ -1225,7 +1239,6 @@ mod tests {
                 "08:01 a → b  note ✓",
                 "      at 60",
                 "▸ 3 replies  ●1  12-22 08:00 b  note: at 86400",
-                "",
             ]
         );
         assert_eq!(folds[7], Some(0));
@@ -1319,6 +1332,11 @@ mod tests {
         scene.opened = &none;
         let rows = open_rows(&scene, &rooms[0], 60);
         assert_eq!(rows.folds[rows.find(2, at.1).unwrap()], Some(0));
+        // A post that takes fewer rows than it did is at its last one, and
+        // the gap above a thread is that thread's.
+        let last = rows.find(20, 99).unwrap();
+        assert_eq!((rows.posts[last], rows.posts[last + 1]), (20, 21));
+        assert_eq!(rows.find(21, 0), Some(last + 1));
     }
 
     #[test]
@@ -1357,6 +1375,32 @@ mod tests {
     }
 
     #[test]
+    fn a_quiet_room_is_counted_not_listed() {
+        let (posts, places, people) = talk();
+        let rooms = rooms::rooms(&posts, &places);
+        let at = |topic: &str| rooms.iter().position(|room| room.topic == topic);
+        let mut scene = scene(&posts, &rooms, &people, 0);
+        let shown = [at("login").unwrap(), at("port").unwrap()];
+        scene.shown = &shown;
+        let (buffer, drawn) = paint(&scene, 120, 42);
+        let screen = text(&buffer);
+        assert!(
+            screen[1].starts_with("┌ Rooms 2, 1 quiet (a) ─"),
+            "{screen:#?}"
+        );
+        assert!(screen.iter().all(|row| !row.starts_with("│  general")));
+        // A click finds the room of its row, and the latest mail still
+        // names a room that is not listed.
+        let row = screen.iter().position(|row| row.starts_with("│  port"));
+        assert_eq!(drawn.room_at(4, row.unwrap() as u16), at("port"));
+        assert!(
+            screen
+                .iter()
+                .any(|row| row.contains("atlas # general  atlas-master"))
+        );
+    }
+
+    #[test]
     fn a_long_room_scrolls_and_a_small_terminal_holds() {
         let (posts, places, people) = talk();
         let rooms = rooms::rooms(&posts, &places);
@@ -1380,6 +1424,7 @@ mod tests {
         let empty = Scene {
             posts: &[],
             rooms: &[],
+            shown: &[],
             people: &[],
             ..scene
         };
@@ -1424,7 +1469,7 @@ mod tests {
         for part in [
             // The header keeps its clock and the keys their last word.
             "live 17:41:40",
-            "<>-+[]/drag size",
+            "<>-+[] size",
             // A post keeps its kind and its mark; the names lose their start.
             "17:40 …iew-auth-login → …at-view-master  blocked ✓│",
             "└─ 17:41 …at-view-master → …view-auth-login  fix ●│",

@@ -346,6 +346,14 @@ impl Room {
         }
     }
 
+    /// Whether nothing goes on in the room: no mail for a day, and not
+    /// two of its people are `here` to write to each other.
+    pub fn quiet(&self, posts: &[Post], here: &HashSet<String>, now: u64) -> bool {
+        let people = || self.people(posts).into_iter();
+        now.saturating_sub(self.last) > 86_400
+            && people().filter(|name| here.contains(name)).count() < 2
+    }
+
     /// Everyone who wrote in the room or was written to, in the order
     /// they first appear. `owl` signs the watchdog's notices and is no
     /// agent.
@@ -597,6 +605,22 @@ pub mod tests {
             .map(|r| (format!("{} # {}", r.repo, r.title()), r.posts.len()))
             .collect();
         assert_eq!(shown, [("alpha # t".to_string(), 2)]);
+    }
+
+    #[test]
+    fn a_room_is_quiet_after_a_day_unless_two_are_there_to_talk() {
+        let posts = vec![post(1000, "lead", "w1", "t", true)];
+        let room = &rooms(&posts, &Places::default())[0];
+        let quiet = |here: &[&str], now| {
+            let here = here.iter().map(|name| name.to_string()).collect();
+            room.quiet(&posts, &here, now)
+        };
+        let day = 86_400;
+        // A lead is there for all its rooms, so one alone does not count,
+        // nor does an agent of another room.
+        assert!(!quiet(&[], 1000 + day) && quiet(&[], 1001 + day));
+        assert!(quiet(&["lead", "w2"], 1001 + day));
+        assert!(!quiet(&["lead", "w1"], 1001 + day));
     }
 
     #[test]
