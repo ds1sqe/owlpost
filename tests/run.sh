@@ -780,7 +780,14 @@ mv "$T/ssh/ssh.real" "$T/ssh/ssh"
 out=$(near remote add other "$T/farroot" 2>&1); n=$(find "$OWL_ROOT/mail" -type f | wc -l | tr -d " ")
 check "another root of this machine is a remote too" 'grep -q "^added other ($T/farroot): 2 agents, $n messages" <<<"$out"'
 # One is removed while a viewer follows it; another was cut off half-way.
-rview; rshows "Ship it then"; sleep 1
+echo off > "$OWL_ROOT/state/agents/bob/watch"; touch -d "7 hours ago" "$OWL_ROOT/state/agents/bob/watch"
+rview; rshows "Ship it then"; sleep 1.5
+tmux send-keys -t "=$rs:" o; rshows "box: nobody online, last heard 7h ago"; ok1=$?; shot=$(rscreen)
+check "o says of a machine with nobody online that it is so, and since when" '[ $ok1 -eq 0 ] && grep -q "this machine: nobody online" <<<"$shot"'
+touch "$OWL_ROOT/state/agents/bob/watch"; rshows "box: no two online in one room"; ok1=$?
+echo on > "$OWL_ROOT/state/agents/bob-w1/watch"
+for _ in $(seq 20); do rscreen | grep -q "box: no" || break; sleep 0.5; done; shot=$(rscreen)
+check "and lists the rooms of a remote where two are online" '[ $ok1 -eq 0 ] && ! grep -q "box: no" <<<"$shot" && grep -q "Online 2," <<<"$shot" && grep -q "│box: boxrepo" <<<"$shot"'
 mkdir -p "$T/nearroot/state/remotes/.cut/mail"; : > "$T/nearroot/state/remotes/.cut/lock"
 wait "$mute"
 check "one that says hello and no more is given up, and its ssh with it" 'grep -q "^owl remote: mute: no answer for 20 s" "$T/ssh/mute.out" && grep -q "^exit 1" "$T/ssh/mute.out" && ! kill -0 "$(cat "$T/ssh/mute")" 2>/dev/null'

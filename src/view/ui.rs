@@ -80,6 +80,8 @@ pub struct Scene<'a> {
     /// quiet.
     pub shown: &'a [usize],
     pub filter: Filter,
+    /// Said below the list: why rooms are missing from it.
+    pub notes: &'a [String],
     /// The room that is open: its place in `rooms`.
     pub open: usize,
     pub people: &'a [Person],
@@ -585,6 +587,17 @@ fn room_rows(scene: &Scene, width: usize) -> (Vec<Row<'static>>, Vec<Option<usiz
                 Span::styled(unread, Style::new().fg(Color::Yellow)),
             ])
         });
+    }
+    for note in scene.notes {
+        // In two rows where it does not fit in one.
+        let (first, rest) = match note.split_once(", ") {
+            Some((first, rest)) if cells(note) > width => (first, Some(format!("  {rest}"))),
+            _ => (note.as_str(), None),
+        };
+        for text in std::iter::once(first).chain(rest.as_deref()) {
+            stands_for.push(None);
+            rows.push(Row::from(Span::styled(cut(text, width), dim())));
+        }
     }
     (rows, stands_for, open_row)
 }
@@ -1115,6 +1128,7 @@ mod tests {
         Scene {
             store: "~/.local/share/owlpost".into(),
             away: String::new(),
+            notes: &[],
             agents: 3,
             posts,
             rooms,

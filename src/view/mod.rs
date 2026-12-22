@@ -70,7 +70,8 @@ It only reads. Nothing is marked read, and no agent is woken.
 
   ↑ ↓ (k j)          the room above, below
   tab, shift-tab     the next repository, the one before
-  o                  only who is online, or as before
+  o                  only who is online, or as before; a machine with
+                     nobody online is named below the list
   a                  the quiet rooms too, or as before
   PgUp PgDn          scroll the open room
   Home End           its start, its end
@@ -318,6 +319,50 @@ fn away(sources: &[Source]) -> String {
         .collect()
 }
 
+/// For each source that has rooms but none that is online: that it is so,
+/// and when somebody there was last heard. Its rooms would be missing from
+/// the list without a word otherwise.
+fn nobody(
+    sources: &[Source],
+    posts: &[Post],
+    rooms: &[Room],
+    lists: &[(bool, bool)],
+    online: &HashSet<String>,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for source in sources {
+        let of = |room: &Room| {
+            let first = room.posts.first().and_then(|post| posts.get(*post));
+            first.is_some_and(|post| post.source == source.name)
+        };
+        let mut its = rooms.iter().zip(lists).filter(|(room, _)| of(room));
+        let mut listed = its.clone().map(|(_, (_, online))| *online);
+        if its.next().is_none() || listed.any(|online| online) {
+            continue;
+        }
+        let who = match source.name.as_str() {
+            "" if sources.len() == 1 => String::new(),
+            "" => "this machine: ".into(),
+            name => format!("{name}: "),
+        };
+        let agents = source.store.agents();
+        let beats = agents.iter().map(|name| source.store.last_beat(name));
+        let here = |name: &String| online.contains(&rooms::name_in(&source.name, name));
+        notes.push(if agents.iter().any(here) {
+            format!("{who}no two online in one room")
+        } else {
+            match beats.max().filter(|beat| *beat > 0) {
+                Some(beat) => {
+                    let ago = util::age(util::now().saturating_sub(beat));
+                    format!("{who}nobody online, last heard {ago} ago")
+                }
+                None => format!("{who}nobody online"),
+            }
+        });
+    }
+    notes
+}
+
 fn watch(
     terminal: &mut DefaultTerminal,
     mut sources: Vec<Source>,
@@ -446,7 +491,12 @@ fn watch(
             if filter == Filter::Online {
                 people.retain(|person| online.contains(&person.name));
             }
+            let notes = match filter {
+                Filter::Online => nobody(&sources, &posts, &rooms, &lists, &online),
+                _ => Vec::new(),
+            };
             let scene = Scene {
+                notes: &notes,
                 store: sources
                     .first()
                     .map_or(String::new(), |source| match source.name.as_str() {
