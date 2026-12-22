@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-12-22)
 - `owl view` lists the rooms where something goes on. One that had no
   mail for a day is counted, not listed, unless two of its people are
   here; `a` lists all. The people who are here come first.
