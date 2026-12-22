@@ -2,11 +2,13 @@
 //!
 //! Each tick, for every agent that is not stopped or failed:
 //! - health: a Codex agent's owl pane exists and Codex still runs in it; any
-//!   other agent's watch heartbeat is under 30 s old. Failing for
-//!   `OWL_SUSPECT` s is `suspect`, for `OWL_UNREACHABLE` s `unreachable`;
-//!   a lane's changes go to its lead as a note from `owl`, a lead-less
-//!   agent's as an alert; those of any other agent that has a lead (a
-//!   subagent, busy between two waits) are only logged.
+//!   other agent's watch heartbeat is under 30 s old, or its owl pane has
+//!   printed something of late. Failing for `OWL_SUSPECT` s is `suspect`,
+//!   which is only logged; for `OWL_UNREACHABLE` s `unreachable` (five
+//!   times that for a Claude agent with no owl pane to ask). That, and the
+//!   recovery from it, goes to a lane's lead as a note from `owl`, a
+//!   lead-less agent's as an alert; that of any other agent that has a lead
+//!   (a subagent, busy between two waits) is only logged.
 //! - mail unread for `OWL_REWAKE` s: wake again, backing off to 600 s plus
 //!   jitter. After two unanswered wakes, one failed wake, or when
 //!   unreachable: the fallback.
@@ -212,7 +214,7 @@ impl Sup<'_> {
             // it lives is nobody's business, only whether it reads.
             let lead = self.lead(&agent);
             let hush = get("owner") != "owl" && !lead.is_empty();
-            let health = self.health(&agent, now, get("health"), &lead, hush);
+            let health = self.health(&agent, now, get("health"), hush);
             if hush {
                 self.stuck(&agent, now);
             } else if state != "starting" {
@@ -226,30 +228,51 @@ impl Sup<'_> {
 
     fn alive(&self, agent: &str) -> bool {
         let pane = self.store.get(agent, "pane");
+        // Whether its CLI still runs in the pane, and when that last
+        // printed something.
+        let ask = || {
+            let seen = tmux::run(
+                &self.store.get(agent, "tmux"),
+                &[
+                    "display",
+                    "-p",
+                    "-t",
+                    &format!("={pane}:"),
+                    "#{pane_dead} #{window_activity}",
+                ],
+            )?;
+            let (dead, printed) = seen.split_once(' ')?;
+            Some((dead == "0", printed.parse::<u64>().ok()?))
+        };
         if self.store.get(agent, "kind") == "codex" {
-            let server = self.store.get(agent, "tmux");
-            let dead = tmux::run(
-                &server,
-                &["display", "-p", "-t", &format!("={pane}:"), "#{pane_dead}"],
-            );
-            pane.is_empty() || dead.as_deref() == Some("0")
-        } else {
-            util::now().saturating_sub(self.store.last_beat(agent)) < 30
+            return pane.is_empty() || ask().is_some_and(|(runs, _)| runs);
         }
+        if util::now().saturating_sub(self.store.last_beat(agent)) < 30 {
+            return true;
+        }
+        // A Claude worker's watch ends with its Monitor, after 30 minutes
+        // at most, and starts again only when the command it is in returns.
+        // At work its CLI redraws a status line all the time.
+        !pane.is_empty()
+            && self.store.get(agent, "owner") == "owl"
+            && ask().is_some_and(|(runs, printed)| {
+                runs && util::now().saturating_sub(printed) < self.unreachable / 2
+            })
     }
 
     /// `hush`: an agent that is no lane and has a lead. A lane that stops
-    /// living is a worker gone, and its lead is told. Any other agent
-    /// listens by waiting and is busy between two waits: its silence is
-    /// only written down, and what its lead hears about is mail it leaves
-    /// unread (`mail`).
-    fn health(&mut self, agent: &str, now: u64, was: &str, lead: &str, hush: bool) -> String {
+    /// living is a worker gone, and its lead is told, once: `suspect` is
+    /// only logged, and so is a recovery from it. Any other agent listens
+    /// by waiting and is busy between two waits: its silence is only
+    /// written down, and what its lead hears about is mail it leaves unread
+    /// (`mail`).
+    fn health(&mut self, agent: &str, now: u64, was: &str, hush: bool) -> String {
         if self.alive(agent) {
             self.track(agent).down_since = None;
             if !was.is_empty() && was != "ok" {
                 let _ = self.store.update(agent, &[("health", "ok")]);
                 let what = format!("recovered (was {was})");
-                if hush {
+                if hush || was != "unreachable" {
                     self.log(&format!("{agent}: {what}"));
                 } else {
                     self.tell(agent, &what);
@@ -258,7 +281,11 @@ impl Sup<'_> {
             return "ok".into();
         }
         let down = now - *self.track(agent).down_since.get_or_insert(now);
-        let health = if down >= self.unreachable {
+        // With no owl pane to ask, a Claude agent in a long command looks
+        // like one that is gone: it gets more time.
+        let blind =
+            self.store.get(agent, "kind") == "claude" && self.store.get(agent, "owner") != "owl";
+        let health = if down >= self.unreachable * if blind { 5 } else { 1 } {
             "unreachable"
         } else if down >= self.suspect {
             "suspect"
@@ -268,9 +295,7 @@ impl Sup<'_> {
         if health != was {
             let _ = self.store.update(agent, &[("health", health)]);
             let what = format!("{health} (no liveness for {down}s)");
-            // A Monitor re-arm gap looks like suspect; bother a lead-less
-            // agent's human only when it is unreachable.
-            if hush || (health == "suspect" && lead.is_empty()) {
+            if hush || health == "suspect" {
                 self.log(&format!("{agent}: {what}"));
             } else {
                 self.tell(agent, &what);

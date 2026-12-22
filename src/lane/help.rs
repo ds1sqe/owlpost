@@ -24,8 +24,10 @@ The workers
 
 The watchdog (`owl lane super`)
   OWL_SUPER_TICK     how often it checks every agent (10)
-  OWL_SUSPECT        no sign of life for this long marks an agent `suspect` (30)
-  OWL_UNREACHABLE    ... and for this long, `unreachable` (120)
+  OWL_SUSPECT        no sign of life for this long marks an agent `suspect` (30);
+                     that is only logged
+  OWL_UNREACHABLE    ... and for this long, `unreachable`, which its lead is told
+                     (120; five times that for a Claude worker without a pane)
   OWL_REWAKE         unread mail this old gets another wake-up; the delay then
                      doubles: 120, 240, up to 600 (60)
   OWL_JITTER         up to this much random delay on each re-wake, so lanes are
@@ -88,11 +90,11 @@ Codex loads it only in a trusted project: --trust records that trust too.
                       first start in a Codex home that has not seen the repository)
   --lead <agent>      the worker's lead (default: you)
   --codex-home <dir>  the Codex home to run with, to use another account
-  --no-tmux           do not launch anything: print the command for you to run in
-                      any terminal, and wait for the worker there. This is also
   --model <name>      the model the worker runs on, passed to its CLI as it is.
                       The lane keeps it: started again without --model it runs
                       on the same one, until another is named.
+  --no-tmux           do not launch anything: print the command for you to run in
+                      any terminal, and wait for the worker there. This is also
                       what happens when tmux is not installed.
 
 The call blocks until the worker has answered, about a minute.
@@ -141,10 +143,11 @@ each agent from outside: is it alive, does it have mail it was not woken for.
 It wakes again with growing pauses, and when no wake-up gets through it writes
 a note to the agent's lead. It never types into a pane a human types in.
 
-A lead hears about a lane that stopped living or that no wake-up reaches, and
-about a subagent it leads whose mail has waited longer than OWL_UNREACHABLE
-while it was not listening: how many are unread, for how long, and when it
-last listened. An agent with no lead gets an alert in the log instead.
+A Claude worker is alive while it listens or its pane prints. A lead hears
+about a lane that is unreachable (`suspect` is only logged) or that no wake-up
+reaches, and about a subagent it leads whose mail has waited longer than
+OWL_UNREACHABLE while it was not listening: how many are unread, for how long,
+and when it last listened. An agent with no lead gets an alert in the log instead.
 
 One runs per state folder; a second one exits at once. Its events are printed
 and written to log/owl.log. The timings are in `owl lane help env`.

@@ -210,7 +210,7 @@ A finding on a `done` goes back the same way with the kind named:
 Answer the question asked and decide; do not send options back. Give a
 reason in one line when you change the brief. The worker acks `answer`,
 `fix`, `rebase` and `stop`; the watchdog re-wakes unread mail and sends
-you notes `from: owl` when a worker turns suspect or unreachable. If the
+you notes `from: owl` when a worker is unreachable. If the
 worker found a real bug outside its task, widen the task explicitly or
 split it into a new task; never leave it unowned. Record each decision in
 your plan or log when it changes the plan.
@@ -224,7 +224,7 @@ every time, and tells you nothing the worker's next message will not.
 `tmux capture-pane` on a lane is a diagnosis, not a status check. Look
 once, and only when one of these is true:
 - `start` did not print `started … proven`;
-- the watchdog sent a note that the worker is suspect or unreachable;
+- the watchdog sent a note that the worker is unreachable;
 - no mail has come for longer than the task can explain (tens of
   minutes for a build or a test run, not seconds).
 

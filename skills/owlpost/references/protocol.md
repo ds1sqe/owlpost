@@ -243,9 +243,14 @@ after `owl lane stop`. The supervisor skips `failed` and `stopped`, and
 leaves the mail of a `starting` agent to its start:
 - alive: Codex: its owl pane exists and Codex still runs in it (a Codex
   agent with no pane counts as alive); others: the `watch` heartbeat is
-  under 30 s old. A quiet long turn with a live process is alive;
-- states `ok` → `suspect` (no liveness for 30 s) → `unreachable` (120 s).
-  A lane's lead is told of each change. An agent that is no lane listens
+  under 30 s old, or their owl pane is not dead and has printed something
+  within the last minute. A Claude worker's watch ends with its Monitor and
+  starts again only when the worker's command returns, so its pane shows
+  that it works. A quiet long turn of Codex with a live process is alive;
+- states `ok` → `suspect` (no liveness for 30 s) → `unreachable` (120 s;
+  600 s for a Claude worker with no owl pane to ask). `suspect` is only
+  logged. A lane's lead is told once of `unreachable`, and of the recovery
+  from it. An agent that is no lane listens
   by waiting and is busy between two waits: with a lead its changes are
   only logged, without one `unreachable` is an alert;
 - unread message older than 60 s: re-wake with backoff 60/120/240 s,

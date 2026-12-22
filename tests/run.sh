@@ -232,7 +232,7 @@ export OWL_ROOT=$T/super; mkdir -p "$OWL_ROOT/bin"; log=$OWL_ROOT/codex.log
 printf '#!/usr/bin/env bash\n[ -e %q ] && exit 1\necho "$*" >> %q\n' "$OWL_ROOT/codex.fail" "$log" > "$OWL_ROOT/bin/codex"
 printf '#!/bin/sh\necho "$*" >> %q\n' "$OWL_ROOT/notified" > "$OWL_ROOT/bin/notify-send"; chmod +x "$OWL_ROOT/bin/"*
 super() { PATH=$OWL_ROOT/bin:$PATH OWL_SUPER_TICK=1 OWL_SUSPECT=2 OWL_UNREACHABLE=4 OWL_REWAKE=1 OWL_JITTER=0 timeout "$1" owl lane super; }
-sess=owltest-$$; sessions="$sessions ${sess}a ${sess}b ${sess}c"
+sess=owltest-$$; sessions="$sessions ${sess}a ${sess}b ${sess}c ${sess}d ${sess}e"
 fakepane() { tmux new-session -d -s "$1" -x 120 -y 10 "bash -c 'echo \"$2\"; exec cat'"; tmux set -t "=$1:" remain-on-exit on >/dev/null; }
 fakepane "${sess}a" "› Ask Codex to do anything"
 fakepane "${sess}b" "› human draft 0.5.5 is match with"
@@ -243,6 +243,17 @@ for w in w3:a w4:b w5:c; do
   A add "${w%:*}" kind=codex wake=codex-queue thread=t owner=owl pane="$sess${w#*:}" epoch=0a0b0c0d lead=boss
 done
 A add w6 kind=claude wake=monitor owner=human
+# #6: Claude lanes. One works on with its watch ended, one neither listens
+# nor prints, one has no pane to ask, and two listen again: one was only
+# suspected, one was reported.
+tmux new-session -d -s "${sess}d" "bash -c 'while :; do echo working; sleep 0.3; done'"
+fakepane "${sess}e" "done"
+A add busy kind=claude wake=monitor owner=owl pane="${sess}d" lead=boss
+A add mute kind=claude wake=monitor owner=owl pane="${sess}e" lead=boss
+A add blind kind=claude wake=monitor owner=human lead=boss
+A add hush kind=claude wake=monitor owner=owl lead=boss health=suspect
+A add back kind=claude wake=monitor owner=owl lead=boss health=unreachable
+touch -d "+60 sec" "$OWL_ROOT/state/agents/hush/watch" "$OWL_ROOT/state/agents/back/watch"
 # Agents boss leads that are no lanes (subagents): one with unread mail and
 # nobody listening, one merely not listening, one listening with unread mail.
 for sub in mgr idle lis; do A add "$sub" owner=human lead=boss; done
@@ -260,7 +271,8 @@ sleep 1; second=$(super 2)
 for _ in $(seq 60); do
   grep -q "w5: unreachable" "$OWL_ROOT/state/log/owl.log" 2>/dev/null && grep -q "note to boss: w4: " "$OWL_ROOT/state/log/owl.log" &&
     grep -q "alert w6: has 1 unread" "$OWL_ROOT/state/log/owl.log" && grep -q "typed wake for w3" "$OWL_ROOT/state/log/owl.log" &&
-    grep -q "note to boss: mgr: " "$OWL_ROOT/state/log/owl.log" && grep -q "idle: unreachable" "$OWL_ROOT/state/log/owl.log" && break
+    grep -q "note to boss: mgr: " "$OWL_ROOT/state/log/owl.log" && grep -q "idle: unreachable" "$OWL_ROOT/state/log/owl.log" &&
+    grep -q "note to boss: mute: unreachable" "$OWL_ROOT/state/log/owl.log" && break
   sleep 0.5
 done
 owl lane super stop >/dev/null; while kill -0 "$sp" 2>/dev/null; do sleep 0.5; done
@@ -273,6 +285,11 @@ check "pane with a draft: its lead gets a note" 'grep -qE "note to boss: w4: has
 check "and no keys" '! tmux capture-pane -p -t "=${sess}b:" | grep -q OWL'
 # A slow tick may pass both thresholds at once, so suspect can be skipped.
 check "dead pane ends unreachable" 'grep -q "note to boss: w5: unreachable" <<<"$slog"'
+check "a Claude worker whose watch has ended is alive while its pane prints" '[ -z "$(grep " busy: \|to boss: busy" <<<"$slog")" ] && [ "$(A get busy health)" != suspect ] && [ "$(A get busy health)" != unreachable ]'
+check "one that neither listens nor prints is reported to its lead once" '[ "$(grep -c "note to boss: mute: " <<<"$slog")" -eq 1 ]'
+check "a suspect is only logged, and so is its recovery" '! grep -q "note to boss: .*suspect" <<<"$slog" && grep -q " hush: recovered (was suspect)" <<<"$slog"'
+check "whoever was told of the trouble is told that it is over" 'grep -q "note to boss: back: recovered (was unreachable)" <<<"$slog"'
+check "without a pane to ask, a Claude worker has five times as long" 'grep -q " blind: suspect" <<<"$slog" && ! grep -qE " blind: unreachable \(no liveness for 1?[0-9]s" <<<"$slog"'
 check "the lead gets those notes from owl" '[ "$(grep -rl "^From: owl@owl$" "$OWL_ROOT/mail/boss" | xargs grep -l "w5: unreachable" | wc -l)" -eq 1 ]'
 check "lead-less agent with stale watch gets an alert, no keys" 'grep -qE "alert w6: has 1 unread, the oldest for [0-9]+s; no wake reaches it \(last listened: 1m ago\)" <<<"$slog"'
 check "every wake attempt is in the log" 'grep -q "wake: not woken: w3: codex queue failed" <<<"$slog" && grep -q "wake: OWL: inbox w3 has 1 unread .* typed into" <<<"$slog"'
@@ -315,7 +332,7 @@ out=$(owl log --task tk --full)
 check "log --task --full prints only that task" '[ "$(grep -c "^==> " <<<"$out")" -eq 1 ] && grep -q "task note" <<<"$out"'
 
 # Lifecycle: no active lane -> exit after OWL_SUPER_IDLE; stop ends a run.
-for x in boss w3 w4 w5 w6 w15; do A set "$x" state=stopped; done
+for x in boss w3 w4 w5 w6 w15 busy mute hush back; do A set "$x" state=stopped; done
 # Generous timeouts and waits: ticks slow down on a loaded machine.
 OWL_SUPER_IDLE=1 super 90 >/dev/null; rc=$?
 check "idle supervisor exits on its own" '[ $rc -eq 0 ] && grep -q "no active lane" "$OWL_ROOT/state/log/owl.log"'
@@ -779,9 +796,6 @@ check "--no-tmux, and no name: the lane is named after its worktree and task, an
 check "and it said what to run, naming the worker" 'grep -q "cd $W2 && OWL_AGENT=wt2-t21 claude" "$T/notmux.out"'
 check "and owl owns no pane there" '[ "$(A get wt2-t21 owner)" = human ] && [ -z "$(A get wt2-t21 pane)" ]'
 check "stopping it leaves the terminal to its owner" 'owl lane stop wt2-t21 | grep -q "does not own"'
-owl lane super stop >/dev/null
-
-[ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
 
 # #7: the model of a lane goes to its CLI and stays with the lane.
 W3=$T/wt3; mkdir -p "$W3"; sessions="$sessions mo"
@@ -800,3 +814,6 @@ out=$(told "--kind claude")
 check "another CLI does not inherit it" 'grep -qF "claude --dangerously-skip-permissions \"" <<<"$out" && [ -z "$(A get mo model)" ]'
 out=$(told "--kind claude --model opus[1m]" OWL_CLAUDE="my-claude --fast")
 check "and it is added to a command of your own" 'grep -qF "my-claude --fast --model \"opus[1m]\" " <<<"$out"'
+owl lane super stop >/dev/null
+
+[ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

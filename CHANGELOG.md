@@ -11,6 +11,10 @@
   added to the lane's command, the usual one or that of `OWL_CLAUDE` and
   `OWL_CODEX`; the lane keeps it when it is started again, and `owl lane
   ls` shows it.
+- The watchdog no longer takes a Claude worker in a long command for one
+  that is gone: a lane whose pane goes on printing is alive. `suspect` is
+  only logged; a lead is told of `unreachable`, once, and of the recovery
+  from it. Without a pane to ask, a Claude worker has 10 minutes, not 2.
 
 ## 0.5.0 (2026-12-22)
 - `owl log --agent` and `owl ls` take a name pattern, quoted, as
