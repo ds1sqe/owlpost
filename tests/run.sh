@@ -631,8 +631,9 @@ if [ -e "\$ctl/untrusted" ]; then
   while :; do read -rsn1 k || exit 0; [ "\$k" = 1 ] && break; done
   rm -f "\$ctl/untrusted"; clear
 fi
-hello=\$(sed -n 's/.*HELLO=\\([0-9a-f-]*\\).*/\\1/p' <<<"\$1")
-lead=\$(sed -n 's/.* LEAD=\\([a-z0-9-]*\\) .*/\\1/p' <<<"\$1")
+prompt=\${!#}; echo "\$OWL_AGENT: \${*:1:\$#-1}" >> "\$ctl/args"
+hello=\$(sed -n 's/.*HELLO=\\([0-9a-f-]*\\).*/\\1/p' <<<"\$prompt")
+lead=\$(sed -n 's/.* LEAD=\\([a-z0-9-]*\\) .*/\\1/p' <<<"\$prompt")
 d=\$CODEX_HOME/sessions/2026/12/15; mkdir -p "\$d"
 echo "{\\"type\\":\\"session_meta\\",\\"payload\\":{\\"id\\":\\"x\\",\\"cwd\\":\\"\$PWD\\"}}" > "\$d/rollout-2026-12-15T10-00-00-01a176d9-c9ed-7d11-af63-e1a3e74f39b4.jsonl"
 owl inbox --full >> "\$ctl/read" 2>&1
@@ -781,3 +782,21 @@ check "stopping it leaves the terminal to its owner" 'owl lane stop wt2-t21 | gr
 owl lane super stop >/dev/null
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
+
+# #7: the model of a lane goes to its CLI and stays with the lane.
+W3=$T/wt3; mkdir -p "$W3"; sessions="$sessions mo"
+for bad in "a b" 'a;b' 'a$b' 'a"b' '-x' ''; do err=$(lane mo "$W3" tm brief.md --model "$bad" 2>&1); grep -q "bad --model" <<<"$err" || echo "taken: $bad: $err"; done > "$T/bad.out"
+check "a model that is not one plain word is refused before anything is written" '[ ! -s "$T/bad.out" ] && ! A ls -a | grep -q "^mo " && [ ! -e "$W3/.owl" ]'
+lane mo "$W3" tm brief.md --model m-5.2 >/dev/null 2>&1
+check "lane start hands the model to the CLI, and lane ls shows it" '[ "$(tail -1 "$T/ctl/args")" = "mo: --model m-5.2" ] && fresh "$L" owl lane ls | grep -q "^lane    mo: ok .*, model m-5.2, "'
+owl lane stop mo >/dev/null; err=$(lane mo "$W3" tm brief.md 2>&1)
+check "started again without one, it keeps it and says so" '[ "$(grep -c "^mo: --model m-5.2$" "$T/ctl/args")" -eq 2 ] && grep -q "mo keeps its model m-5.2" <<<"$err"'
+owl lane stop mo >/dev/null
+# What a lane without tmux is told to run is the whole command.
+told() { fresh "$L" env "${@:2}" timeout 4 owl lane start mo "$W3" tm brief.md --no-tmux --codex-home "$T/lanehome" $1 2>&1; }
+out=$(told "--model m-6")
+check "another --model replaces it, after the usual command" 'grep -qF "codex --yolo --model \"m-6\" " <<<"$out" && [ "$(A get mo model)" = m-6 ]'
+out=$(told "--kind claude")
+check "another CLI does not inherit it" 'grep -qF "claude --dangerously-skip-permissions \"" <<<"$out" && [ -z "$(A get mo model)" ]'
+out=$(told "--kind claude --model opus[1m]" OWL_CLAUDE="my-claude --fast")
+check "and it is added to a command of your own" 'grep -qF "my-claude --fast --model \"opus[1m]\" " <<<"$out"'

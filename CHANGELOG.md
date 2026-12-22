@@ -7,6 +7,10 @@
 - Scrolled up in a long message of `owl view`, a wider pane keeps you in
   it instead of going back to its first line, and with the gap between
   two talks at the top the view follows the lower one.
+- `owl lane start --model <name>` chooses the worker's model. It is
+  added to the lane's command, the usual one or that of `OWL_CLAUDE` and
+  `OWL_CODEX`; the lane keeps it when it is started again, and `owl lane
+  ls` shows it.
 
 ## 0.5.0 (2026-12-22)
 - `owl log --agent` and `owl ls` take a name pattern, quoted, as

@@ -179,7 +179,7 @@ one worker each. The add-on knows the mail; the mail does not know it.
 
 ```bash
 git worktree add -b feat/x wt/x main
-owl lane start wt/x x plans/x.md      # a Codex worker named <repo>-x-x; --kind claude for Claude
+owl lane start wt/x x plans/x.md      # a Codex worker named <repo>-x-x; --kind claude for Claude, --model <name>
 owl inbox                             # on each inbox event
 owl reply <question-id> -m "Use port 4700."
 owl log --task x --full > records/x-messages.md

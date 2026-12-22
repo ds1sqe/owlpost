@@ -114,7 +114,7 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
     match cmd {
         "start" => {
             let a = parse(
-                &["--lead", "--kind", "--codex-home"],
+                &["--lead", "--kind", "--codex-home", "--model"],
                 &["--trust", "--no-tmux"],
             )?;
             let ctx = Ctx::new(&a);
@@ -149,6 +149,7 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
                     kind: a.value("--kind").unwrap_or("codex"),
                     trust: a.flag("--trust"),
                     codex_home: a.value("--codex-home"),
+                    model: a.value("--model"),
                     no_tmux: a.flag("--no-tmux"),
                 },
             )?;
@@ -171,8 +172,12 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
                 }
                 let unread = ctx.store.unread(&lane).len();
                 if get("owner") == "owl" {
+                    let model = match get("model") {
+                        "-" => String::new(),
+                        model => format!(", model {model}"),
+                    };
                     out!(
-                        "lane    {lane}: {} (health {}), task {}, {unread} unread",
+                        "lane    {lane}: {} (health {}), task {}{model}, {unread} unread",
                         get("state"),
                         get("health"),
                         get("task"),

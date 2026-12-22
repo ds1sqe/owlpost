@@ -9,7 +9,8 @@ The workers
   OWL_CODEX          the command a Codex lane runs    (default: codex --yolo)
   OWL_CLAUDE         the command a Claude lane runs   (default: claude --dangerously-skip-permissions)
                      Both run under bash: a program and its arguments, no quotes,
-                     no shell function or alias.
+                     no shell function or alias. For the model alone there is
+                     `lane start --model`.
   OWL_CODEX_HOME     the Codex home (account) a lane runs with
                      (default $CODEX_HOME, else ~/.codex; same as lane start --codex-home)
   OWL_WAKE           how a Codex lane is woken when it is not listening: tmux
@@ -64,7 +65,7 @@ Built without the lanes and the viewer, owl is only the mail:
 pub const LANE_COMMANDS: [Command; 8] = [
     Command {
         name: "start",
-        usage: "owl lane start [<name>] <worktree> <task> <brief> [--kind codex|claude] [--trust] [--lead <agent>] [--codex-home <dir>] [--no-tmux]",
+        usage: "owl lane start [<name>] <worktree> <task> <brief> [--kind codex|claude] [--trust] [--lead <agent>] [--codex-home <dir>] [--model <name>] [--no-tmux]",
         detail: "\
 Registers the worker, writes its first letter, launches its CLI in a tmux
 session named after it inside <worktree>, waits for the worker's reply and
@@ -89,6 +90,9 @@ Codex loads it only in a trusted project: --trust records that trust too.
   --codex-home <dir>  the Codex home to run with, to use another account
   --no-tmux           do not launch anything: print the command for you to run in
                       any terminal, and wait for the worker there. This is also
+  --model <name>      the model the worker runs on, passed to its CLI as it is.
+                      The lane keeps it: started again without --model it runs
+                      on the same one, until another is named.
                       what happens when tmux is not installed.
 
 The call blocks until the worker has answered, about a minute.
@@ -96,7 +100,7 @@ The call blocks until the worker has answered, about a minute.
 Examples:
   git worktree add -b feat/x wt/x main
   owl lane start wt/x x plans/x.md               # named <repo>-x-x
-  owl lane start lane-y wt/y y plans/y.md --kind claude",
+  owl lane start lane-y wt/y y plans/y.md --kind claude --model opus",
     },
     Command {
         name: "stop",

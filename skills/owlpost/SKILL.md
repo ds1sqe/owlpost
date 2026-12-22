@@ -36,7 +36,7 @@ or `owl lane help <command>` explains one.
 | `owl ls [<name or pattern>] [-a]` | who is here; whom `'reovim-*'` would reach |
 | `owl rm <name>` | forgets an agent and its mail for good |
 | `owl log [--task T] [--agent A] [--full] [-f]` | every message, all mailboxes |
-| `owl lane start [<name>] <worktree> <task> <brief> [--kind codex\|claude] [--trust]` | starts a worker lane and proves it can be woken |
+| `owl lane start [<name>] <worktree> <task> <brief> [--kind codex\|claude] [--model <name>] [--trust]` | starts a worker lane and proves it can be woken |
 | `owl lane stop <name>` | quits the worker and closes the lane |
 | `owl lane ls` | the lanes you lead, and the watchdog |
 
@@ -156,7 +156,7 @@ its workers and a peer to other managers.
 ```bash
 git worktree add -b <branch> <worktree> <base>
 owl lane start <worktree> <task> <brief>                 # Codex worker
-owl lane start <worktree> <task> <brief> --kind claude
+owl lane start <worktree> <task> <brief> --kind claude --model opus
 ```
 The worker is named `<repo>-<worktree>-<task>`; `start` prints the name.
 Give a name before the worktree to choose another. `start` blocks until

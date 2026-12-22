@@ -24,6 +24,8 @@ pub struct Start<'a> {
     /// Answer the CLI's "trust this folder?" dialog in the lane's pane.
     pub trust: bool,
     pub codex_home: Option<&'a str>,
+    /// The CLI's `--model`; without it, the one the lane had before.
+    pub model: Option<&'a str>,
     /// Do not start the CLI: print the command for someone else to run.
     pub no_tmux: bool,
 }
@@ -38,6 +40,15 @@ struct Plan {
     transport: String,
     /// owl starts the CLI in a tmux session it owns.
     in_tmux: bool,
+}
+
+/// Whether bash takes the text, in double quotes, as this one word. The
+/// brackets are for names such as `opus[1m]`.
+fn is_model(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._:/@[]".contains(&b))
 }
 
 /// Start a worker lane: register the agent, write its hello, launch the
@@ -58,6 +69,17 @@ pub fn start(store: &Store, s: &Start) -> Result<String> {
         return Err(Error::Usage(format!(
             "bad --kind: {} (codex or claude)",
             s.kind
+        )));
+    }
+    // Another CLI has other models, so its lane does not inherit one.
+    let last = Some(store.get(s.name, "model"))
+        .filter(|m| !m.is_empty() && store.get(s.name, "kind") == s.kind);
+    let model = s.model.map(String::from).or(last);
+    if let Some(model) = &model
+        && !is_model(model)
+    {
+        return Err(Error::Usage(format!(
+            "bad --model: {model:?} (one word of letters, digits and -._:/@[])"
         )));
     }
     let wt = fs::canonicalize(s.worktree)
@@ -116,7 +138,7 @@ pub fn start(store: &Store, s: &Start) -> Result<String> {
     // it has one: codex queue reaches the thread through the shared server,
     // which keeps an old lane's thread alive and would run the wake there
     // too. Without tmux there is no such pane, and codex queue it is.
-    let (cmd, transport) = if codex {
+    let (mut cmd, transport) = if codex {
         (
             env::var("OWL_CODEX").unwrap_or_else(|_| "codex --yolo".into()),
             env::var("OWL_WAKE")
@@ -129,6 +151,15 @@ pub fn start(store: &Store, s: &Start) -> Result<String> {
             "monitor".into(),
         )
     };
+    if let Some(model) = &model {
+        cmd += &format!(" --model \"{model}\"");
+        if s.model.is_none() {
+            eprintln!(
+                "{} keeps its model {model} (--model <name> gives it another)",
+                s.name
+            );
+        }
+    }
     if transport == "tmux" && !in_tmux {
         return Err(Error::Usage(
             "the tmux wake-up needs a lane that owl starts in tmux".into(),
@@ -203,6 +234,7 @@ pub fn start(store: &Store, s: &Start) -> Result<String> {
             ("cwd", &wt.to_string_lossy()),
             ("task", s.task),
             ("lead", s.lead),
+            ("model", model.as_deref().unwrap_or("")),
             ("codex_home", &util::realpath_m(&home).to_string_lossy()),
             ("thread", ""),
             ("epoch", ""),
