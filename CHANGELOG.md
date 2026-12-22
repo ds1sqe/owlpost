@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-22)
 - `o` in `owl view` shows only what is online: the rooms where two of
   the people have listened within the hour or are woken by the lanes,
   and of their people only these.
