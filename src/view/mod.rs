@@ -69,9 +69,10 @@ number of an agent. The agents at the top are those who are here.
 A quiet room is counted, not listed: one that had no mail for a day, unless
 two of its people are here. `a` lists all rooms. `o` lists only the rooms
 where two are online, and of their people only these. In the room of a task
-one of the two has to be a worker that was started for it. Online is who `owl ls`
-lists and has listened within the hour, or is woken by the lanes, unless the
-watchdog found it unreachable. Of a remote that has not answered for an hour
+one of the two has to be a worker that was started for it, as long as the
+store has a record of one. Online is who `owl ls`
+lists and has listened within the hour, or is woken by the lanes and was not
+found unreachable by the watchdog. Of a remote that has not answered for an hour
 nobody is.
 
 It only reads. Nothing is marked read, and no agent is woken.

@@ -12,8 +12,9 @@
 - The unread counts are of messages that somebody who is here has still
   to read, each once and without quiet mail. The agents at the top are
   those who are here (#9).
-- For a remote this needs 0.8.1 on both machines; with 0.8.0 on one of
-  them its rooms are judged without the task and the health of an agent.
+- What is online on a remote is judged like this with 0.8.1 on both
+  machines. An older owl over there does not say which task an agent is
+  for, nor that it is unreachable.
 
 ## 0.8.0 (2026-12-22)
 - Remotes: `owl remote add box` once, and `owl view` shows the mail of

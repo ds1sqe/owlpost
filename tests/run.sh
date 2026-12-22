@@ -718,6 +718,13 @@ for n in lead w1 w2; do owl --as $n wait --timeout 1 >/dev/null 2>&1 & done; sle
 A set w1 state=stopped; view off; shows "login"; tmux send-keys -t "=$vs:" o
 shows "Rooms online 0, 1 not (o)"; ok1=$?; A set w1 state=; shows "Rooms online 1, 0 not (o)"; ok2=$?; vquit
 check "the room of a stopped worker is not online, whoever else is in it" '[ $ok1 -eq 0 ] && [ $ok2 -eq 0 ]'
+A set w1 state=stopped; find "$OWL_ROOT/mail" -type f | xargs touch -d "2 days ago"
+view off; shows "Rooms 0, 1 quiet (a)"; ok1=$?; vquit
+check "and it leaves the usual list after a day" '[ $ok1 -eq 0 ]'
+OWL_ROOT=$T/taskview owl remote add box "$T/taskroot" >/dev/null
+OWL_ROOT=$T/taskview; view off; shows "box: # login\|▸ login"; tmux send-keys -t "=$vs:" o; shows "Rooms online 0, 1 not (o)"; ok1=$?
+OWL_ROOT=$T/taskroot A set w1 state=; shows "Rooms online 1, 0 not (o)"; ok2=$?; vquit
+check "the same holds for the room of a remote" '[ $ok1 -eq 0 ] && [ $ok2 -eq 0 ]'
 # What the numbers count.
 OWL_ROOT=$T/countroot; for n in lead w1 w2 w3; do A add $n; done
 bq=$(owl --as lead send all rebase -m "Master moved." 2>/dev/null)
@@ -727,16 +734,20 @@ A set w1 state=stopped; A set w2 state=stopped; shows "2 agents  2 messages  0 u
 A set w1 state=; shows "3 agents  2 messages  1 unread"; ok4=$?
 check "a broadcast is one unread message, an ack none, and none is what only who is gone has not read" '[ "$ok1$ok2$ok3$ok4" = 0000 ] && ! grep -q "▸ general [^│]*●" <<<"$shot"'
 check "a post says all the same who has read it" 'grep -q "● 1/3 read" <<<"$shot"'
-owl --as lead send all -m "No answer needed." --no-wake >/dev/null; shows "3 agents  3 messages  1 unread"; ok1=$?; vquit
+owl --as lead send all -m "No answer needed." --no-wake >/dev/null; shows "3 agents  3 messages  1 unread"; ok1=$?
+tmux send-keys -t "=$vs:" f; shows "▸ 1 reply"; shot=$(screen); vquit
 check "quiet mail is in no count" '[ $ok1 -eq 0 ]'
+check "nor in the number of an agent" 'grep -qE "^│○ w1 +1 " <<<"$shot" && grep -qE "^│○ lead +- " <<<"$shot"'
+check "nor on a folded row" 'grep -q "▸ 1 reply  [0-9]" <<<"$shot"'
 OWL_ROOT=$T/onlineroot
 OWL_ROOT=$T/awayroot A add me; OWL_ROOT=$T/awayroot owl remote add box "$OWL_ROOT" >/dev/null
 away=$T/awayroot/state/remotes/box; echo "url: $T/nowhere" > "$away/remote"
 find "$away" -name seen | xargs touch -d "3 days ago"
 far=$OWL_ROOT; export OWL_ROOT=$T/awayroot
 view off; shows "box: \|box away"; tmux send-keys -t "=$vs:" o; shows "box: nobody online"; ok1=$?
-echo "url: $far" > "$away/remote"; shows "│  pack "; ok2=$?; vquit
+echo "url: $far" > "$away/remote"; shows "│  pack "; ok2=$?; shot=$(screen); vquit
 check "nobody of a remote that is away for days is, until it answers again" '[ $ok1 -eq 0 ] && [ $ok2 -eq 0 ]'
+check "nor is who the watchdog over there cannot reach" 'grep -q "Rooms online 1, 2 not (o)" <<<"$shot"'
 
 # Remotes: the owl of another machine, here another root behind a stand-in
 # for ssh. It does what ssh does with the command it is given, hands it to
