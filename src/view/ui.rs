@@ -1499,8 +1499,9 @@ mod tests {
     }
 
     /// The screen as a picture: each run of cells of one style is a
-    /// `<text>` of exactly its width, so any monospace font lines up.
-    fn svg(buffer: &Buffer) -> String {
+    /// `<text>` of exactly its width, so any monospace font lines up. The
+    /// mouse, if it is there, points at a cell.
+    fn svg(buffer: &Buffer, mouse: Option<(u16, u16)>) -> String {
         const CELL: f32 = 8.4;
         const LINE: f32 = 18.0;
         const PAD: f32 = 12.0;
@@ -1516,7 +1517,8 @@ mod tests {
              font-size=\"14\">\n<rect width=\"100%\" height=\"100%\" rx=\"8\" fill=\"{paper}\"/>\n"
         );
         // The frames are strokes, so that they join whatever the font.
-        let mut frames = String::new();
+        // So are the marks of what folds: many a font has them tiny.
+        let (mut frames, mut marks) = (String::new(), String::new());
         for y in 0..lines {
             for x in 0..columns {
                 let (left, top) = (PAD + f32::from(x) * CELL, PAD + f32::from(y) * LINE);
@@ -1529,13 +1531,30 @@ mod tests {
                     "┐" => format!("M{left:.1} {half:.1}H{mid:.1}V{bottom:.1}"),
                     "└" => format!("M{mid:.1} {top:.1}V{half:.1}H{right:.1}"),
                     "┘" => format!("M{left:.1} {half:.1}H{mid:.1}V{top:.1}"),
+                    "├" => {
+                        format!("M{mid:.1} {top:.1}V{bottom:.1}M{mid:.1} {half:.1}H{right:.1}")
+                    }
                     _ => String::new(),
                 };
+                let mark = match buffer[(x, y)].symbol() {
+                    "▸" => "M-3 -4.5L4 0L-3 4.5Z",
+                    "▾" => "M-4.5 -3H4.5L0 4Z",
+                    _ => continue,
+                };
+                let reversed = buffer[(x, y)].modifier.contains(Modifier::REVERSED);
+                let fill = match hex(buffer[(x, y)].fg, ink) {
+                    _ if reversed => paper.to_string(),
+                    fg => fg,
+                };
+                marks += &format!(
+                    "<path transform=\"translate({mid:.1} {half:.1})\" fill=\"{fill}\" d=\"{mark}\"/>\n"
+                );
             }
         }
         let frame = hex(Color::DarkGray, ink);
         out += &format!("<path d=\"{frames}\" fill=\"none\" stroke=\"{frame}\"/>\n");
-        let drawn = |symbol: &str| !matches!(symbol, "─" | "│" | "┌" | "┐" | "└" | "┘");
+        let drawn =
+            |symbol: &str| !matches!(symbol, "─" | "│" | "┌" | "┐" | "└" | "┘" | "├" | "▸" | "▾");
         for y in 0..lines {
             let mut x = 0;
             while x < columns {
@@ -1587,85 +1606,175 @@ mod tests {
                 );
             }
         }
+        out += &marks;
+        if let Some((column, row)) = mouse {
+            out += &format!(
+                "<path transform=\"translate({:.1} {:.1}) scale(1.5)\" fill=\"#ffffff\" stroke=\"#000000\" \
+                 d=\"M0 0V15L4 11.5L6.5 17L9 16L6.5 10.5H11.5Z\"/>\n",
+                PAD + (f32::from(column) + 0.5) * CELL,
+                PAD + (f32::from(row) + 0.4) * LINE
+            );
+        }
         out + "</svg>\n"
     }
 
-    /// The talk as it came about: the screen after each message was sent,
-    /// and again once it was read. Each frame is the posts so far, the
-    /// topic of the open room and the time.
-    fn story() -> Vec<(Vec<Post>, &'static str, u64)> {
-        let (all, _, _) = talk();
-        let mut frames = Vec::new();
-        for sent in 1..=all.len() {
-            // Whoever reads along opens the room that is busy.
-            let topic = if (3..=7).contains(&sent) {
-                "port"
-            } else {
-                "login"
-            };
-            let mut posts = all[..sent].to_vec();
-            let at = posts[sent - 1].at;
-            let read = posts[sent - 1].copies.clone();
-            for copy in &mut posts[sent - 1].copies {
-                copy.1 = None;
-            }
-            frames.push((posts.clone(), topic, at + 2));
-            if read.iter().any(|(_, read)| read.is_some()) {
-                posts[sent - 1].copies = read;
-                frames.push((posts, topic, at + 20));
-            }
-        }
-        frames
+    /// Someone who reads along in the README's pictures: what `watch`
+    /// keeps from one frame to the next, and the frames so far.
+    struct Reader {
+        posts: Vec<Post>,
+        places: Places,
+        now: u64,
+        /// The topic of the open room.
+        topic: String,
+        opened: HashMap<String, bool>,
+        sizes: Sizes,
+        mouse: Option<(u16, u16)>,
+        out: std::path::PathBuf,
+        frames: usize,
     }
 
-    /// `docs/picture.sh` runs this and makes the README's pictures of
-    /// what it writes: `target/pictures/frame-NN.svg`, the screen as the
-    /// viewer paints it at each step of the story.
-    #[test]
-    #[ignore = "writes target/pictures/*.svg"]
-    fn the_pictures_in_the_readme() {
-        let (_, places, _) = talk();
-        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/pictures");
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).unwrap();
-        for (number, (posts, topic, now)) in story().into_iter().enumerate() {
-            let rooms = rooms::rooms(&posts, &places);
-            let open = rooms
-                .iter()
-                .position(|room| room.topic == topic)
-                .unwrap_or(0);
+    impl Reader {
+        /// The screen as it is now, and what a click on it finds.
+        fn look(&mut self) -> (Buffer, Drawn, Vec<Room>) {
+            let rooms = rooms::rooms(&self.posts, &self.places);
+            let open = rooms.iter().position(|room| room.topic == self.topic);
+            let open = open.unwrap_or(0);
+            let newest = rooms[open].threads(&self.posts).pop().unwrap();
+            let id = self.posts[newest[0].0].id.clone();
+            self.opened.entry(id).or_insert(true);
             // The people as the store would know them: the lead listens,
             // a worker with mail to read is busy.
             let people: Vec<Person> = rooms[open]
-                .people(&posts)
+                .people(&self.posts)
                 .into_iter()
                 .map(|name| {
-                    let unread = posts
+                    let unread = self
+                        .posts
                         .iter()
                         .flat_map(|post| &post.copies)
                         .filter(|(mailbox, read)| *mailbox == name && read.is_none())
                         .count();
                     Person {
                         listening: name == "atlas-master" || unread == 0,
-                        seen: Some(now - 15),
+                        seen: Some(self.now - 15),
                         unread,
                         gone: String::new(),
                         name,
                     }
                 })
                 .collect();
-            // The handshakes are folded once the lanes are at work.
-            let opened = posts
-                .iter()
-                .map(|post| (post.id.clone(), post.kind != "hello" || posts.len() < 5))
-                .collect();
             let scene = Scene {
-                now,
-                opened: &opened,
-                ..scene(&posts, &rooms, &people, open)
+                now: self.now,
+                opened: &self.opened,
+                sizes: self.sizes,
+                ..scene(&self.posts, &rooms, &people, open)
             };
-            let (buffer, _) = paint(&scene, 118, 46);
-            std::fs::write(out.join(format!("frame-{number:02}.svg")), svg(&buffer)).unwrap();
+            let (buffer, drawn) = paint(&scene, 118, 46);
+            (buffer, drawn, rooms)
         }
+
+        /// The next frame, to be looked at for `wait` hundredths of a
+        /// second.
+        fn shoot(&mut self, wait: u32) {
+            let picture = svg(&self.look().0, self.mouse);
+            let name = format!("frame-{:02}-{wait:03}.svg", self.frames);
+            std::fs::write(self.out.join(name), picture).unwrap();
+            self.frames += 1;
+        }
+
+        /// The mouse goes to the first row that has `part`, and clicks.
+        fn click(&mut self, part: &str, wait: u32) {
+            let (buffer, drawn, rooms) = self.look();
+            let screen = text(&buffer);
+            let row = screen.iter().position(|row| row.contains(part)).unwrap();
+            let column = screen[row].find(part).unwrap();
+            let column = cells(&screen[row][..column]) + cells(part) / 2;
+            let at = (column as u16, row as u16);
+            self.mouse = Some(at);
+            self.shoot(70);
+            if let Some(first) = drawn.thread_at(at.0, at.1) {
+                let open = self.opened.get_mut(&self.posts[first].id).unwrap();
+                *open = !*open;
+            } else {
+                let room = drawn.room_at(at.0, at.1).unwrap();
+                self.topic = rooms[room].topic.clone();
+            }
+            self.shoot(wait);
+        }
+
+        /// The mouse takes the border at a place and pulls it.
+        fn drag(&mut self, from: (u16, u16), by: (i16, i16), wait: u32) {
+            self.mouse = Some(from);
+            self.shoot(70);
+            let drawn = self.look().1;
+            let edge = drawn.edge_at(from.0, from.1).unwrap();
+            for step in 1..=8 {
+                let (right, down) = (by.0 * step / 8, by.1 * step / 8);
+                self.mouse = Some((
+                    from.0.saturating_add_signed(right),
+                    from.1.saturating_add_signed(down),
+                ));
+                let grown = if edge == Edge::Side { right } else { -down };
+                let size = drawn.sizes[edge as usize].saturating_add_signed(grown);
+                self.sizes[edge as usize] = Some(size);
+                self.shoot(if step == 8 { wait } else { 8 });
+            }
+        }
+    }
+
+    /// `docs/picture.sh` runs this and makes the README's pictures of
+    /// what it writes: `target/pictures/frame-<number>-<wait>.svg`, the
+    /// screen as the viewer paints it at each step of a story. Mail goes
+    /// between a lead and two workers; then the reader takes the mouse.
+    #[test]
+    #[ignore = "writes target/pictures/*.svg"]
+    fn the_pictures_in_the_readme() {
+        let (mut all, places, _) = talk();
+        let (lead, auth) = ("atlas-master", "atlas-auth-login");
+        // The broadcast is answered as well.
+        let mut ack = post(all[11].at + 60, auth, lead, "", true);
+        ack.kind = "ack".into();
+        ack.re = all[9].id.clone();
+        ack.text = vec!["Rebased onto 4be1f02, 212 tests pass.".into()];
+        all[11].copies[0].1 = Some(all[11].at + 10);
+        all.push(ack);
+
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/pictures");
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let mut reader = Reader {
+            posts: Vec::new(),
+            places,
+            now: 0,
+            topic: String::new(),
+            opened: HashMap::new(),
+            sizes: Sizes::default(),
+            mouse: None,
+            out,
+            frames: 0,
+        };
+        for (sent, post) in all.iter().enumerate() {
+            // Whoever reads along opens the room that is busy.
+            let port = (2..7).contains(&sent);
+            reader.topic = if port { "port" } else { "login" }.into();
+            let mut unread = post.clone();
+            for copy in &mut unread.copies {
+                copy.1 = None;
+            }
+            reader.posts.push(unread);
+            reader.now = post.at + 2;
+            reader.shoot(70);
+            reader.posts[sent] = post.clone();
+            reader.now = post.at + 20;
+            reader.shoot(35);
+        }
+        reader.click("▾ 1 reply", 120);
+        reader.click("  general", 200);
+        reader.drag((39, 20), (-12, 0), 60);
+        reader.drag((80, 33), (0, 7), 120);
+        reader.click("  login", 100);
+        // As `0` leaves it. The last frame is the README's still, too.
+        (reader.sizes, reader.mouse) = (Sizes::default(), None);
+        reader.shoot(500);
     }
 }

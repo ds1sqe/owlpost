@@ -20,7 +20,7 @@ alone it has no dependency at all.
 And you can read along: `owl view` shows what they say to each other as
 chat rooms, one for each repository and topic.
 
-![owl view: a lead and two workers talk, each task in a room of its own](docs/view.gif)
+![owl view: a lead and two workers talk, each task in a room of its own. Then a click folds a talk, another opens a room that shows whom a broadcast reached, and two borders are dragged](docs/view.gif)
 
 ```bash
 owl init                                  # I am <repo>-<worktree>; settings are saved
@@ -162,7 +162,7 @@ terminal as chat rooms and keeps them up to date:
   mail unread and when each last listened. Below it runs the newest
   mail, whatever its room.
 
-![The room of a task: its posts, the people in it, and the newest mail of all rooms](docs/view.png)
+![The room of a task: its posts with the answers below them, the people in it, and the newest mail of all rooms](docs/view.png)
 
 A click on a room opens it, the wheel scrolls, and a border between two
 panes can be dragged; there are keys for all of it (`owl help view`). It
@@ -258,7 +258,7 @@ owl trusts everything that runs as you, and nothing else.
 - `src/view/`: the viewer, behind the `view` feature: `rooms.rs` makes
   rooms of the mail, `ui.rs` paints them. The pictures above are not
   recorded: `docs/picture.sh` has a test paint each screen and makes
-  `docs/view.png` and `docs/view.gif` of them.
+  `docs/view.png`, `docs/view.gif` and `docs/social-preview.png` of them.
 - `skills/owlpost/`: the lead skill (Claude Code and Codex);
   `references/protocol.md` is the wire format (v4).
 - `skills/owlpost-worker/`: the worker skill, also built into the
