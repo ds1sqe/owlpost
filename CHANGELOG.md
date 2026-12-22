@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.1 (unreleased)
+- Online in `owl view` is who has listened within the hour or is reached
+  by a wake-up: no longer `postmaster` or an agent the watchdog found
+  unreachable, silent for days, nor anybody of a remote that has not
+  answered for an hour (#10).
+- The room of a task is online, or kept in the list past its day, only
+  while a worker that was started for it is there. The title counts the
+  rooms that are online, whichever is open: `Rooms online 1, 1 not (o)`
+  (#8).
+- The unread counts are of messages that somebody who is here has still
+  to read, each once and without quiet mail. The agents at the top are
+  those who are here (#9).
+- For a remote this needs 0.8.1 on both machines; with 0.8.0 on one of
+  them its rooms are judged without the task and the health of an agent.
+
 ## 0.8.0 (2026-12-22)
 - Remotes: `owl remote add box` once, and `owl view` shows the mail of
   the owl on `box` below your own, through ssh and for reading only.
