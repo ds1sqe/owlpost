@@ -30,6 +30,7 @@ jobs:
       - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - run: cargo clippy --locked --all-targets --no-default-features --features lane -- -D warnings
       - run: cargo clippy --locked --all-targets --no-default-features --features view -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features --features remote -- -D warnings
       - run: cargo test --locked
       - run: bash tests/run.sh
 

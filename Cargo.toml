@@ -28,10 +28,12 @@ unicode-segmentation = { version = "1", optional = true }
 signal-hook = { version = "0.3", optional = true, default-features = false }
 
 [features]
-default = ["lane", "view"]
+default = ["lane", "view", "remote"]
 # Workers in lanes, `owl lane ...`: starting and stopping Codex or Claude
 # workers, the watchdog and the Codex server client.
 lane = ["dep:serde_json"]
+# The mail of other machines, `owl remote ...`, through ssh.
+remote = []
 # The mail as chat rooms in a terminal, for a human: `owl view`. Without
 # this and the lanes owl is only the mail, and has no dependency.
 view = ["dep:ratatui", "dep:unicode-segmentation", "dep:signal-hook"]

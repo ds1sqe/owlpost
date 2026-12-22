@@ -181,7 +181,11 @@ impl Ctx {
 
 /// A word `owl` reads as a command.
 pub fn is_command(word: &str) -> bool {
-    help::command(word).is_some() || matches!(word, "help" | "version" | crate::ADDON | crate::VIEW)
+    help::command(word).is_some()
+        || matches!(
+            word,
+            "help" | "version" | crate::ADDON | crate::VIEW | crate::REMOTE | crate::SERVE
+        )
 }
 
 /// An agent may not be called like a command, or `owl <agent> <command>`
@@ -225,6 +229,15 @@ pub fn repo_of(wt: &Path) -> String {
             name => name.to_string(),
         }
     })
+}
+
+/// The name of the repository a folder is in; `None` when it is in none,
+/// or is gone.
+#[cfg(any(feature = "view", feature = "remote"))]
+pub fn repository(folder: &str) -> Option<String> {
+    let folder = Some(folder).filter(|f| !f.is_empty() && Path::new(f).is_dir())?;
+    let top = util::out("git", &["-C", folder, "rev-parse", "--show-toplevel"])?;
+    Some(repo_of(Path::new(&top))).filter(|repo| !repo.is_empty())
 }
 
 /// The name an agent gets when none is given: `<repo>-<worktree>-<task>`,

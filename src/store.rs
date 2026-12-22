@@ -120,7 +120,7 @@ fn set_kv(pairs: &mut Vec<(String, String)>, key: &str, value: &str) {
     pairs.push((key.to_string(), value.to_string()));
 }
 
-fn format_kv(pairs: &[(String, String)]) -> String {
+pub fn format_kv(pairs: &[(String, String)]) -> String {
     pairs.iter().map(|(k, v)| format!("{k}: {v}\n")).collect()
 }
 
@@ -138,11 +138,16 @@ fn write_atomic(path: &Path, data: &str) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// A file of such lines; none when it cannot be read.
+pub fn read_kv(path: &Path) -> Vec<(String, String)> {
+    fs::read_to_string(path)
+        .map(|text| parse_kv(&text))
+        .unwrap_or_default()
+}
+
 /// The directory binding: `<dir>/.owl/config` says which agent works here.
 pub fn read_config(dir: &Path) -> Vec<(String, String)> {
-    fs::read_to_string(dir.join(".owl/config"))
-        .map(|t| parse_kv(&t))
-        .unwrap_or_default()
+    read_kv(&dir.join(".owl/config"))
 }
 
 /// Merge `pairs` into `<dir>/.owl/config`.
@@ -433,9 +438,7 @@ impl Store {
     }
 
     pub fn record(&self, agent: &str) -> Vec<(String, String)> {
-        fs::read_to_string(self.agent_state(agent).join("agent"))
-            .map(|t| parse_kv(&t))
-            .unwrap_or_default()
+        read_kv(&self.agent_state(agent).join("agent"))
     }
 
     /// Make the mailbox nobody registers, unless it is there.

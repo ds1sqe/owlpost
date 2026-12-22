@@ -24,7 +24,7 @@ use ratatui::crossterm::execute;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
 
-use crate::cli::{Args, Ctx, repo_of};
+use crate::cli::{Args, Ctx, repository};
 use crate::error::{Error, Result};
 use crate::help::{Command, page};
 use crate::store::{self, Store};
@@ -194,15 +194,7 @@ fn agents(store: &Store, folders: &mut HashMap<String, Option<String>>) -> Vec<A
             let cwd = store::kv(&record, "cwd").to_string();
             let own = folders
                 .entry(cwd)
-                .or_insert_with_key(|cwd| {
-                    Some(cwd.as_str())
-                        .filter(|cwd| !cwd.is_empty() && Path::new(cwd).is_dir())
-                        .and_then(|cwd| {
-                            util::out("git", &["-C", cwd, "rev-parse", "--show-toplevel"])
-                        })
-                        .map(|top| repo_of(Path::new(&top)))
-                        .filter(|repo| !repo.is_empty())
-                })
+                .or_insert_with_key(|cwd| repository(cwd))
                 .clone();
             Agent {
                 lead: store::kv(&record, "lead").to_string(),

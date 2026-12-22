@@ -1,0 +1,524 @@
+//! The near end: starts `owl serve` over there and writes what it tells
+//! into the copy. What it says is data from elsewhere: names are checked
+//! before they become paths, and sizes before they are read.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use super::{HELLO, LETTER, RECORD, Remote, letter, line, paths};
+use crate::error::{Error, Result};
+use crate::store::{Store, check_name, format_kv, kv, parse_kv};
+use crate::util;
+
+/// Where a remote is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Url {
+    /// `host` may have a user before it.
+    Ssh {
+        host: String,
+        port: Option<u16>,
+        root: Option<String>,
+    },
+    /// Another root on this machine.
+    Path(PathBuf),
+}
+
+impl Url {
+    /// Without a text it is `ssh <name>`. Host and root become words of a
+    /// command, so they hold only signs that stand for themselves there.
+    pub fn parse(name: &str, text: Option<&str>) -> Result<Url> {
+        let text = text.unwrap_or(name);
+        let bad = |what: &str| Error::Usage(format!("bad {what} in {text} (see: owl help remote)"));
+        let rest = match text.strip_prefix("ssh://") {
+            Some(rest) => rest,
+            None if text.contains("://") => return Err(bad("kind of address")),
+            None if text.contains('/') || text.starts_with('.') => {
+                let path = util::realpath_m(Path::new(text));
+                if !path.is_dir() {
+                    return Err(Error::Usage(format!("no such folder: {text}")));
+                }
+                return Ok(Url::Path(path));
+            }
+            None => text,
+        };
+        let (host, root) = match rest.split_once('/') {
+            Some((host, root)) => (host, Some(format!("/{root}")).filter(|root| root != "/")),
+            None => (rest, None),
+        };
+        let (host, port) = match host.split_once(':') {
+            Some((host, port)) => (host, Some(port.parse().map_err(|_| bad("port"))?)),
+            None => (host, None),
+        };
+        let word = |s: &str, more: &[u8]| {
+            !s.is_empty()
+                && !s.starts_with('-')
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b) || more.contains(&b))
+        };
+        if !host.splitn(2, '@').all(|part| word(part, b"")) {
+            return Err(bad("host"));
+        }
+        if root.as_ref().is_some_and(|root| !word(root, b"/ +,=@")) {
+            return Err(bad("path"));
+        }
+        let host = host.to_string();
+        Ok(Url::Ssh { host, port, root })
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Url::Path(path) => path.display().to_string(),
+            Url::Ssh { host, port, root } => {
+                let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+                format!("ssh://{host}{port}{}", root.as_deref().unwrap_or(""))
+            }
+        }
+    }
+
+    /// What starts `owl serve` over there.
+    fn command(&self) -> io::Result<Command> {
+        let (host, port, root) = match self {
+            Url::Path(root) => {
+                let mut command = Command::new(std::env::current_exe()?);
+                command.arg("--root").arg(root).arg("serve");
+                return Ok(command);
+            }
+            Url::Ssh { host, port, root } => (host, port, root),
+        };
+        let mut command = Command::new("ssh");
+        command.arg("-T");
+        for option in [
+            "BatchMode=yes",
+            "ConnectTimeout=5",
+            "ServerAliveInterval=5",
+            "ServerAliveCountMax=2",
+        ] {
+            command.args(["-o", option]);
+        }
+        if let Some(port) = port {
+            command.arg("-p").arg(port.to_string());
+        }
+        let root = root.as_ref().map(|root| format!("--root \"{root}\" "));
+        // `sh -c`, for the login shell there may be any; and a shell that
+        // is not a login often lacks the folder cargo installs into.
+        command.arg("--").arg(host).arg(format!(
+            "sh -c 'PATH=\"$PATH:$HOME/.cargo/bin\"; export PATH; exec owl {}serve'",
+            root.unwrap_or_default()
+        ));
+        Ok(command)
+    }
+}
+
+/// `owl serve` at work over there.
+pub struct Far {
+    child: Child,
+    /// `None` once it was closed.
+    to: Option<BufWriter<ChildStdin>>,
+    from: BufReader<ChildStdout>,
+    /// Whether it was told what the copy holds.
+    said: bool,
+    /// Each agent as the copy has it, so that only a change is written.
+    agents: HashMap<String, (u64, bool, String)>,
+}
+
+impl Drop for Far {
+    fn drop(&mut self) {
+        self.to = None;
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Far {
+    /// Connect. The error is for the user: what is wrong with `name`, and
+    /// what helps.
+    pub fn open(url: &Url, name: &str) -> std::result::Result<Far, String> {
+        let mut child = url
+            .command()
+            .and_then(|mut command| {
+                command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+            })
+            .map_err(|e| match (url, e.kind()) {
+                (Url::Ssh { .. }, io::ErrorKind::NotFound) => "ssh is not installed here".into(),
+                _ => format!("{name}: {e}"),
+            })?;
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        let (Some(to), Some(from), Some(errors)) = pipes else {
+            return Err(format!("{name}: no pipe to it"));
+        };
+        // Read to its end, or a talkative far end would stop on it.
+        let errors: JoinHandle<String> = thread::spawn(move || {
+            let mut said = Vec::new();
+            let mut errors = BufReader::new(errors);
+            let _ = (&mut errors).take(RECORD).read_to_end(&mut said);
+            let _ = io::copy(&mut errors, &mut io::sink());
+            String::from_utf8_lossy(&said).into_owned()
+        });
+        let mut far = Far {
+            child,
+            to: Some(BufWriter::new(to)),
+            from: BufReader::new(from),
+            said: false,
+            agents: HashMap::new(),
+        };
+        // What a shell prints when it starts may come before.
+        for _ in 0..100 {
+            match line(&mut far.from) {
+                Ok(Some(said)) if said.starts_with(HELLO) => return Ok(far),
+                Ok(Some(said)) if said.starts_with("owl serve ") => {
+                    return Err(format!(
+                        "{name} has an owl that speaks another way: use the same version on both machines"
+                    ));
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        far.to = None;
+        let _ = far.child.kill();
+        let code = far.child.wait().ok().and_then(|status| status.code());
+        Err(explain(url, name, code, &errors.join().unwrap_or_default()))
+    }
+
+    /// Ask what is new and bring the copy up to date.
+    pub fn look(&mut self, remote: &Remote) -> io::Result<()> {
+        let copy = remote.copy();
+        let to = self.to.as_mut().ok_or_else(|| io::Error::other("closed"))?;
+        if !self.said {
+            let have = paths(&copy);
+            let have: Vec<&String> = have.iter().filter(|path| letter(path).is_some()).collect();
+            writeln!(to, "have {}", have.len())?;
+            for path in have {
+                writeln!(to, "{path}")?;
+            }
+            self.said = true;
+        }
+        writeln!(to, "look")?;
+        to.flush()?;
+        take(&mut self.from, remote, &copy, &mut self.agents)
+    }
+}
+
+/// What went wrong before owl answered over there, and what helps.
+fn explain(url: &Url, name: &str, code: Option<i32>, said: &str) -> String {
+    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty());
+    let last: String = last
+        .unwrap_or("it ended without a word")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let Url::Ssh { host, .. } = url else {
+        return format!("{name}: {last}");
+    };
+    let has = |part: &str| said.contains(part);
+    let help = if has("Host key verification failed") {
+        format!("its host key is not known here: run `ssh {host}` once and accept it")
+    } else if has("Permission denied") {
+        format!(
+            "it asks for a password or knows no key of yours: `ssh-copy-id {host}`, until `ssh {host} true` asks nothing"
+        )
+    } else if has("Could not resolve") {
+        format!(
+            "no host {host} is known: give the address, `owl remote add {name} me@host`, or put it in ~/.ssh/config"
+        )
+    } else if code == Some(127) || has("owl: not found") || has("owl: command not found") {
+        "there is no owl on it: `cargo install owlpost` there".into()
+    } else if has("unknown command: serve") {
+        "its owl is older than 0.8.0: `cargo install owlpost` there".into()
+    } else if code == Some(255) {
+        "ssh does not get there".into()
+    } else {
+        "owl does not start there".into()
+    };
+    format!("{name}: {help} ({last})")
+}
+
+fn wrong(what: &str, said: &str) -> io::Error {
+    let said: String = said.chars().filter(|c| !c.is_control()).take(80).collect();
+    io::Error::other(format!("it sent {what} owl does not take: {said}"))
+}
+
+/// A time over there as one of our clock. Far from now it is no time.
+fn stamp(file: &File, at: u64, ahead: i64) -> io::Result<()> {
+    let at = at.saturating_add_signed(ahead).min(1 << 36);
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+}
+
+/// One answer, up to its `end`, into the copy.
+fn take(
+    from: &mut impl io::BufRead,
+    remote: &Remote,
+    copy: &Store,
+    known: &mut HashMap<String, (u64, bool, String)>,
+) -> io::Result<()> {
+    let mut ahead = 0i64;
+    let mut there: HashSet<String> = HashSet::new();
+    let mut touched = Instant::now();
+    let seen = || File::create(remote.dir.join("seen")).map(drop);
+    loop {
+        let said = line(from)?.ok_or_else(|| io::Error::other("the connection ended"))?;
+        let words: Vec<&str> = said.split(' ').collect();
+        let number = |text: &str| text.parse::<u64>().map_err(|_| wrong("a number", text));
+        match words[..] {
+            ["now", now] => {
+                let gap = util::now() as i64 - number(now)?.min(1 << 36) as i64;
+                // A second is the way of the answer, not of the clocks.
+                ahead = if gap.abs() > 1 { gap } else { 0 };
+            }
+            ["agent", name, beat, listens, size] => {
+                let (beat, size) = (number(beat)?, number(size)?);
+                if check_name("agent", name).is_err() || size > RECORD {
+                    return Err(wrong("an agent", name));
+                }
+                let mut record = vec![0; size as usize];
+                from.read_exact(&mut record)?;
+                let record = record_of(&String::from_utf8_lossy(&record));
+                agent(copy, name, (beat, listens == "on", record), ahead, known)?;
+                there.insert(name.to_string());
+            }
+            ["move", was, is] if letter(was).is_some() && letter(was) == letter(is) => {
+                let is = copy.mail.join(is);
+                make(copy, &is)?;
+                fs::rename(copy.mail.join(was), is)?;
+            }
+            ["gone", path] if letter(path).is_some() => {
+                match fs::remove_file(copy.mail.join(path)) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
+            }
+            ["mail", path, at, size] if letter(path).is_some() => {
+                let (at, size) = (number(at)?, number(size)?);
+                if size > LETTER {
+                    return Err(wrong("a letter", path));
+                }
+                // Beside the mailboxes until it is whole.
+                let side = remote.dir.join("incoming");
+                let mut file = File::create(&side)?;
+                if io::copy(&mut from.take(size), &mut file)? != size {
+                    return Err(io::Error::other("the connection ended"));
+                }
+                stamp(&file, at, ahead)?;
+                let path = copy.mail.join(path);
+                make(copy, &path)?;
+                fs::rename(side, path)?;
+                // The first answer is long, but it is an answer.
+                if touched.elapsed() > Duration::from_secs(1) {
+                    touched = Instant::now();
+                    seen()?;
+                }
+            }
+            ["end"] => break,
+            _ => return Err(wrong("a line", &said)),
+        }
+    }
+    for name in copy.agents() {
+        if !there.contains(&name) {
+            known.remove(&name);
+            fs::remove_dir_all(copy.state.join("agents").join(name))?;
+        }
+    }
+    seen()
+}
+
+/// The folder a letter goes to. All that `all_paths` looks at is made.
+fn make(copy: &Store, path: &Path) -> io::Result<()> {
+    path.parent().map_or(Ok(()), |dir| copy.make_dir(dir))
+}
+
+/// What the viewer needs of a record, as far as it is what it should be.
+fn record_of(text: &str) -> String {
+    let record = parse_kv(text);
+    let keep = ["repo", "state", "lead", "notify"].map(|key| {
+        let value: String = kv(&record, key)
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        (key.to_string(), value)
+    });
+    format_kv(&keep)
+}
+
+fn agent(
+    copy: &Store,
+    name: &str,
+    now: (u64, bool, String),
+    ahead: i64,
+    known: &mut HashMap<String, (u64, bool, String)>,
+) -> io::Result<()> {
+    let was = known.get(name);
+    if was == Some(&now) {
+        return Ok(());
+    }
+    let (beat, listens, record) = &now;
+    let dir = copy.state.join("agents").join(name);
+    if was.is_none_or(|was| was.2 != *record) {
+        copy.make_dir(&dir)?;
+        fs::write(dir.join("agent.new"), record)?;
+        fs::rename(dir.join("agent.new"), dir.join("agent"))?;
+    }
+    if *beat > 0 {
+        let mut file = File::create(dir.join("watch"))?;
+        file.write_all(if *listens { b"on\n" } else { b"off\n" })?;
+        stamp(&file, *beat, ahead)?;
+    }
+    known.insert(name.to_string(), now);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{by_letter, serve};
+    use super::*;
+
+    const FILE: &str = "20261222T080000.1-01a17749-a15e-7451-8311-800d5568469b";
+
+    fn remote() -> Remote {
+        let id = util::uuid().unwrap();
+        let dir = std::env::temp_dir().join(format!("owl-link-{id}"));
+        fs::create_dir(&dir).unwrap();
+        let name = "box".into();
+        Remote { name, dir }
+    }
+
+    fn told(remote: &Remote, said: &str) -> io::Result<()> {
+        let mut known = HashMap::new();
+        take(&mut said.as_bytes(), remote, &remote.copy(), &mut known)
+    }
+
+    #[test]
+    fn an_answer_becomes_a_copy_with_our_clock() {
+        let remote = remote();
+        let copy = remote.copy();
+        // Its clock is an hour behind.
+        let then = util::now() - 3600;
+        let record = "repo: atlas\nstate: ok\nlead: lead\nnotify: \ncwd: /x\n";
+        let (size, new, cur) = (
+            record.len(),
+            format!("w1/new/{FILE}"),
+            format!("w1/cur/{FILE}:2,S"),
+        );
+        let agent = format!("agent w1 {then} on {size}\n{record}");
+        told(
+            &remote,
+            &format!("now {then}\n{agent}mail {new} {then} 5\nhelloend\n"),
+        )
+        .unwrap();
+        assert!(copy.listening("w1") && copy.get("w1", "repo") == "atlas");
+        assert_eq!(copy.get("w1", "cwd"), "");
+        let age = util::now() - util::mtime_secs(&copy.mail.join(&new));
+        assert!(age < 5, "{age}");
+        // It is read, then forgotten with its agent.
+        told(
+            &remote,
+            &format!("now {then}\n{agent}move {new} {cur}\nend\n"),
+        )
+        .unwrap();
+        assert_eq!(fs::read(copy.mail.join(&cur)).unwrap(), b"hello");
+        told(&remote, &format!("now {then}\ngone {cur}\nend\n")).unwrap();
+        assert!(copy.all_paths().is_empty() && copy.agents().is_empty());
+        fs::remove_dir_all(remote.dir).unwrap();
+    }
+
+    #[test]
+    fn a_cut_anywhere_loses_nothing_and_doubles_nothing() {
+        let (far, near) = (remote(), remote());
+        let store = far.copy();
+        for (agent, folder, flag) in [("w1", "new", ""), ("w2", "cur", ":2,S")] {
+            let dir = store.mail.join(agent).join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{FILE}{flag}")), format!("to {agent}")).unwrap();
+        }
+        let copy = near.copy();
+        let all = |store: &Store| -> Vec<(String, Vec<u8>)> {
+            let read = |path: String| (path.clone(), fs::read(store.mail.join(path)).unwrap());
+            paths(store).into_iter().map(read).collect()
+        };
+        // What the far end says to a copy as it is now.
+        let answer = || {
+            let have = paths(&copy);
+            let mut told = by_letter(have.iter().map(String::as_str));
+            let mut said = b"now 1\n".to_vec();
+            serve::mail(&store, &mut told, &mut said).unwrap();
+            said.extend(b"end\n");
+            said
+        };
+        let take = |said: &[u8]| take(&mut &said[..], &near, &copy, &mut HashMap::new());
+        for cut in 0..answer().len() {
+            let _ = fs::remove_dir_all(&copy.mail);
+            assert!(take(&answer()[..cut]).is_err(), "{cut}");
+            take(&answer()).unwrap();
+            assert_eq!(all(&copy), all(&store), "{cut}");
+        }
+        fs::remove_dir_all(far.dir).unwrap();
+        fs::remove_dir_all(near.dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_written_outside_the_copy_or_without_bound() {
+        let remote = remote();
+        for bad in [
+            format!("mail ../new/{FILE} 1 1\nxend\n"),
+            format!("mail w1/new/../../../{FILE} 1 1\nxend\n"),
+            format!("mail w1/new/{FILE} 1 99999999999\nx"),
+            format!("mail w1/new/{FILE} 1 10\ncut"),
+            format!("move w1/new/{FILE} ../x\nend\n"),
+            "gone ../../remote\nend\n".into(),
+            "agent ../x 1 on 1\nxend\n".into(),
+            "agent w1 1 on 9999999\nx".into(),
+            "agent w1 -1 on 1\nx".into(),
+            "x".repeat(1 << 20),
+            "what\n".into(),
+        ] {
+            assert!(
+                told(&remote, &bad).is_err(),
+                "{}",
+                &bad[..40.min(bad.len())]
+            );
+        }
+        assert!(remote.copy().all_paths().is_empty());
+        let mut left: Vec<_> = fs::read_dir(&remote.dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        left.retain(|name| name != "incoming" && name != "mail");
+        assert!(left.is_empty(), "{left:?}");
+        fs::remove_dir_all(remote.dir).unwrap();
+    }
+
+    #[test]
+    fn an_address_is_a_host_or_a_folder() {
+        let text = |url: &str| Url::parse("box", Some(url)).map(|url| url.text());
+        assert_eq!(Url::parse("box", None).unwrap().text(), "ssh://box");
+        assert_eq!(text("me@host").unwrap(), "ssh://me@host");
+        for same in ["ssh://me@host:2222", "ssh://host/srv/owl", "/"] {
+            assert_eq!(text(same).unwrap(), same);
+        }
+        for bad in [
+            "-oProxyCommand=x",
+            "ssh://-oProxyCommand=x",
+            "ssh://me@-x",
+            "ssh://a;b",
+            "ssh://host:x",
+            "ssh://host/a'b",
+            "ssh://host/$(x)",
+            "ssh://",
+            "",
+            "http://host",
+            "/no/such/folder",
+        ] {
+            assert!(text(bad).is_err(), "{bad}");
+        }
+    }
+}

@@ -45,6 +45,24 @@ mod view {
     }
 }
 
+/// Remotes: the mail of other machines. Their module knows the mail; the
+/// mail knows only these words: `owl remote`, and `owl serve`, which the
+/// `owl` of another machine starts through ssh.
+const REMOTE: &str = "remote";
+const SERVE: &str = "serve";
+#[cfg(feature = "remote")]
+mod remote;
+#[cfg(not(feature = "remote"))]
+mod remote {
+    pub const ABOUT: &str = "";
+    const WITHOUT: &str =
+        "this owl was built without remotes; `cargo install owlpost` builds it with them";
+    pub fn run(_: &[String]) -> u8 {
+        eprintln!("owl: {WITHOUT}");
+        1
+    }
+}
+
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Read};
 use std::path::Path;
@@ -93,7 +111,7 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
         if store::check_name("agent", name).is_err()
             || !(name == POSTMASTER || store.registered(name) || store.has_inbox(name))
         {
-            return Err(match help::nearest(name, &[ADDON, VIEW]) {
+            return Err(match help::nearest(name, &[ADDON, VIEW, REMOTE]) {
                 Some(near) => {
                     Error::Syntax(format!("unknown command: {name} (did you mean `{near}`?)"))
                 }
@@ -119,6 +137,13 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
         argv.extend(global);
         return Ok(view::run(&argv));
     }
+    if cmd == REMOTE || cmd == SERVE {
+        if cmd == SERVE {
+            argv.insert(0, cmd);
+        }
+        argv.extend(global);
+        return Ok(remote::run(&argv));
+    }
     if matches!(cmd.as_str(), "help" | "--help" | "-h") {
         return show_help(argv.first().map(String::as_str));
     }
@@ -143,7 +168,10 @@ fn run(mut argv: Vec<String>) -> Result<u8> {
 
 /// The front page. What it says about the add-on is the add-on's own text.
 fn overview() -> String {
-    help::OVERVIEW.replace("{addon}", &format!("{}{}", view::ABOUT, lane::ABOUT))
+    help::OVERVIEW.replace(
+        "{addon}",
+        &[view::ABOUT, remote::ABOUT, lane::ABOUT].concat(),
+    )
 }
 
 fn show_help(topic: Option<&str>) -> Result<u8> {
@@ -152,6 +180,7 @@ fn show_help(topic: Option<&str>) -> Result<u8> {
         Some("protocol") => out!("{}", PROTOCOL.trim_end()),
         Some(ADDON) => return Ok(lane::run(&["help".to_string()])),
         Some(VIEW) => return Ok(view::run(&["--help".to_string()])),
+        Some(REMOTE | SERVE) => return Ok(remote::run(&["help".to_string()])),
         Some("files") => out!("{}", help::FILES),
         Some("env") => out!("{}", help::ENV),
         Some("names") => out!("{}", help::NAMES),
@@ -165,15 +194,15 @@ fn show_help(topic: Option<&str>) -> Result<u8> {
 }
 
 /// The guides `owl help <topic>` prints, besides the command pages.
-const TOPICS: [&str; 7] = [
-    "protocol", "files", "env", "names", "report", "lane", "view",
+const TOPICS: [&str; 8] = [
+    "protocol", "files", "env", "names", "report", "lane", "view", "remote",
 ];
 
 fn unknown(what: &str, name: &str) -> Error {
     // The add-ons' words are commands as well, though their pages are
     // their own.
     let topics: &[&str] = if what == "command" {
-        &[ADDON, VIEW]
+        &[ADDON, VIEW, REMOTE]
     } else {
         &TOPICS
     };

@@ -1,0 +1,355 @@
+//! Remotes: the mail of another machine, as git has remotes. `owl remote
+//! add box` keeps a copy of its store beside our own state, `owl view`
+//! shows it. It only reads; the far end is `owl serve`, started by ssh.
+//!
+//! What the two say to each other, in lines, with bytes after those that
+//! name a length:
+//!
+//! ```text
+//! far   owl serve 1 0.8.0
+//! near  have 1                  what the copy holds, a path a line
+//! near  w1/new/<file>
+//! near  look                    once a second
+//! far   now <seconds>           its clock
+//! far   agent w1 <beat> on 57   then 57 bytes of its record
+//! far   move w1/new/<file> w1/cur/<file>:2,S
+//! far   gone w1/cur/<file>:2,S
+//! far   mail w1/new/<file> <mtime> 812     then 812 bytes
+//! far   end
+//! ```
+
+mod link;
+mod serve;
+
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, BufRead, Read};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use crate::cli::{Args, Ctx};
+use crate::error::{Error, Result};
+use crate::help::{Command, page};
+use crate::store::{Store, check_name, kv, read_kv};
+use crate::{out, util};
+use link::{Far, Url};
+
+/// What the mail's front page says about remotes.
+pub const ABOUT: &str = "\
+Another machine
+  remote ...         add box: `owl view` then shows the mail of box as well
+
+";
+
+const PAGE: Command = Command {
+    name: "remote",
+    usage: "owl remote add <name> [<url>]\n       owl remote ls\n       owl remote rm <name>",
+    detail: "\
+A remote is the owl of another machine. Once it is added, `owl view` shows its
+rooms below your own, for reading: nothing there changes, and nobody there is
+woken. Both machines need owl 0.8.0.
+
+  add <name> [<url>]   connect, and keep the remote when that works. If it does
+                       not, owl says what to do about it.
+  ls                   the remotes, and when each last answered
+  rm <name>            forget one, with the copy of its mail
+
+  <url>   left out: `ssh <name>`, as your ~/.ssh/config has it
+          me@host, ssh://me@host:2222, ssh://host/a/root    through ssh
+          /a/root                                 another root on this machine
+
+ssh must get in without asking for a password: owl never stops to ask.
+
+What is copied is all mail and the state of each agent. The copy lies in
+remotes/<name>/ in the state folder (`owl help files`), for you alone. It is
+brought up to date while `owl view` runs.
+
+The far end is `owl serve`, which ssh starts and which only reads. To let a key
+do nothing else, write before it in ~/.ssh/authorized_keys over there:
+  command=\"~/.cargo/bin/owl serve\",restrict
+
+Examples:
+  owl remote add box
+  owl view               # your rooms and those of box
+  owl view box           # those of box alone",
+};
+
+/// The first words of the far end, and the version of what they say.
+const HELLO: &str = "owl serve 1 ";
+/// The longest line, letter and record taken from the far end.
+const LINE: u64 = 8 << 10;
+const LETTER: u64 = 32 << 20;
+const RECORD: u64 = 64 << 10;
+
+/// `owl remote ...` and `owl serve`: `argv` starts with the subcommand.
+/// Reports its own errors and returns the exit code.
+pub fn run(argv: &[String]) -> u8 {
+    match command(argv) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("owl remote: {e}");
+            if matches!(e, Error::Syntax(_)) {
+                eprintln!("usage: {}\n(more: owl help remote)", PAGE.usage);
+            }
+            e.code()
+        }
+    }
+}
+
+fn command(argv: &[String]) -> Result<()> {
+    let help = |arg: &String| matches!(arg.as_str(), "--help" | "-h");
+    if argv.first().is_some_and(|arg| arg == "help") || argv.iter().any(help) {
+        out!("{}", page(&PAGE));
+        return Ok(());
+    }
+    let args = Args::parse(argv, &[], &[])?;
+    let store = Ctx::new(&args).store;
+    match args.pos(0, "a remote command: add, ls or rm")? {
+        "serve" => {
+            args.at_most(1)?;
+            serve::run(&store)
+        }
+        "ls" => {
+            args.at_most(1)?;
+            ls(&store);
+            Ok(())
+        }
+        "add" => {
+            args.at_most(3)?;
+            let name = args.pos(1, "<name>")?;
+            add(&store, name, args.pos.get(2).map(String::as_str))
+        }
+        "rm" => {
+            args.at_most(2)?;
+            let name = args.pos(1, "<name>")?;
+            let remote = named(&store, name)?;
+            remote.remove()?;
+            out!("forgot {name} and the copy of its mail");
+            Ok(())
+        }
+        other => Err(Error::Syntax(format!("unknown remote command: {other}"))),
+    }
+}
+
+/// One remote, and where its copy is.
+struct Remote {
+    name: String,
+    dir: PathBuf,
+}
+
+/// The remotes of a store, by name.
+fn all(store: &Store) -> Vec<Remote> {
+    let dir = store.state.join("remotes");
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().join("remote").is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let remote = |name: String| Remote {
+        dir: dir.join(&name),
+        name,
+    };
+    names.into_iter().map(remote).collect()
+}
+
+/// The remote of that name.
+fn named(store: &Store, name: &str) -> Result<Remote> {
+    let mut remotes = all(store);
+    match remotes.iter().position(|remote| remote.name == name) {
+        Some(at) => Ok(remotes.swap_remove(at)),
+        None => Err(Error::Usage(format!(
+            "no remote {name} (see: owl remote ls; owl remote add {name})"
+        ))),
+    }
+}
+
+impl Remote {
+    /// The copy, which is laid out as a store.
+    fn copy(&self) -> Store {
+        Store::at(&self.dir)
+    }
+
+    fn url(&self) -> Result<Url> {
+        let record = read_kv(&self.dir.join("remote"));
+        Url::parse(&self.name, Some(kv(&record, "url")))
+    }
+
+    /// The address goes first: a viewer that follows the remote sees that
+    /// and lets go of the copy.
+    fn remove(&self) -> Result<()> {
+        let lock = File::create(self.dir.join("lock"))?;
+        fs::remove_file(self.dir.join("remote"))?;
+        for _ in 0..30 {
+            if lock.try_lock().is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(fs::remove_dir_all(&self.dir)?)
+    }
+}
+
+/// Connect, and keep the remote only if that works.
+fn add(store: &Store, name: &str, url: Option<&str>) -> Result<()> {
+    check_name("remote", name)?;
+    if let Ok(there) = named(store, name) {
+        return Err(Error::Usage(format!(
+            "{name} is there already: {} (owl remote rm {name} forgets it)",
+            there.url()?.text()
+        )));
+    }
+    let url = Url::parse(name, url)?;
+    // ssh gives up by itself where nothing answers. A shell over there
+    // that never comes to owl does not.
+    let (tx, rx) = mpsc::channel();
+    let (to, called) = (url.clone(), name.to_string());
+    thread::spawn(move || {
+        let _ = tx.send(Far::open(&to, &called));
+    });
+    let mut far = rx
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(|_| Error::Failed(format!("{name} did not answer within 20 s")))?
+        .map_err(Error::Failed)?;
+    let remote = Remote {
+        name: name.to_string(),
+        dir: store.state.join("remotes").join(name),
+    };
+    store.make_dir(&store.state.join("remotes"))?;
+    // What an add that was cut off left behind goes first.
+    if remote.dir.exists() {
+        fs::remove_dir_all(&remote.dir)?;
+    }
+    DirBuilder::new().mode(0o700).create(&remote.dir)?;
+    let copied = far
+        .look(&remote)
+        .and_then(|()| fs::write(remote.dir.join("remote"), format!("url: {}\n", url.text())));
+    if let Err(e) = copied {
+        let _ = fs::remove_dir_all(&remote.dir);
+        return Err(Error::Failed(format!("{name}: {e}")));
+    }
+    let copy = remote.copy();
+    out!(
+        "added {name} ({}): {} agents, {} messages. `owl view` shows them.",
+        url.text(),
+        copy.agents().len(),
+        copy.all_paths().len()
+    );
+    Ok(())
+}
+
+fn ls(store: &Store) {
+    let remotes = all(store);
+    if remotes.is_empty() {
+        out!("no remotes (owl remote add <name>)");
+    }
+    for remote in remotes {
+        let url = remote.url().map(|url| url.text()).unwrap_or_default();
+        let copy = remote.copy();
+        let ago = util::now().saturating_sub(util::mtime_secs(&remote.dir.join("seen")));
+        out!(
+            "{}  {url}  {} agents, {} messages, {} ago",
+            remote.name,
+            copy.agents().len(),
+            copy.all_paths().len(),
+            util::age(ago)
+        );
+        if let Ok(why) = fs::read_to_string(remote.dir.join("error")) {
+            out!("  {}", why.trim());
+        }
+    }
+}
+
+/// The next line, without its end; `None` at the end of the input.
+fn line(input: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    input.take(LINE).read_until(b'\n', &mut line)?;
+    if line.is_empty() {
+        return Ok(None);
+    }
+    // Cut off, by its length or by the end of the connection.
+    if line.pop() != Some(b'\n') {
+        return Err(io::Error::other("a line that does not end"));
+    }
+    String::from_utf8(line)
+        .map(Some)
+        .map_err(|_| io::Error::other("a line that is no text"))
+}
+
+/// The path of a letter below the mail folder, taken apart:
+/// `<agent>/<new or cur>/<file>` with its mailbox and the file's name
+/// without flags. `None` for any other path: it is used as one.
+fn letter(path: &str) -> Option<(&str, &str)> {
+    let mut parts = path.split('/');
+    let (agent, folder, file) = (parts.next()?, parts.next()?, parts.next()?);
+    let name = file.split(':').next()?;
+    let id = name.get(name.len().checked_sub(36)?..)?;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b".-_:,".contains(&b);
+    (parts.next().is_none()
+        && check_name("agent", agent).is_ok()
+        && matches!(folder, "new" | "cur")
+        && !file.starts_with('.')
+        && file.bytes().all(plain)
+        && util::is_uuid(id))
+    .then_some((agent, name))
+}
+
+/// Each letter by its mailbox and name, and where it is now. One that is
+/// read moves, and keeps both.
+fn by_letter<'a>(
+    paths: impl Iterator<Item = &'a str>,
+) -> std::collections::HashMap<(String, String), String> {
+    paths
+        .filter_map(|path| {
+            let (agent, name) = letter(path)?;
+            Some(((agent.to_string(), name.to_string()), path.to_string()))
+        })
+        .collect()
+}
+
+/// The letters of a store as `letter` takes them.
+fn paths(store: &Store) -> Vec<String> {
+    let below = |path: PathBuf| Some(path.strip_prefix(&store.mail).ok()?.to_str()?.to_string());
+    store.all_paths().into_iter().filter_map(below).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_letter_in_a_mailbox_is_a_path() {
+        let id = "01a17749-a15e-7451-8311-800d5568469b";
+        let file = format!("20261222T080000.123-{id}");
+        assert_eq!(
+            letter(&format!("w1/cur/{file}:2,S")),
+            Some(("w1", file.as_str()))
+        );
+        for bad in [
+            format!("../new/{file}"),
+            format!("w1/../{file}"),
+            format!("w1/new/../{file}"),
+            format!("/w1/new/{file}"),
+            format!("w1/tmp/{file}"),
+            format!("w1/new/.{file}"),
+            format!("w1/new/a b{file}"),
+            "w1/new/short".into(),
+            "w1/new".into(),
+            String::new(),
+        ] {
+            assert_eq!(letter(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_line_is_bounded() {
+        assert_eq!(line(&mut &b"look\n"[..]).unwrap().unwrap(), "look");
+        assert!(line(&mut &b""[..]).unwrap().is_none());
+        assert!(line(&mut &b"cut"[..]).is_err());
+        assert!(line(&mut &vec![b'x'; 1 << 20][..]).is_err());
+    }
+}

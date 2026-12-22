@@ -695,6 +695,53 @@ check "the viewer has its page, and its word is no agent name" 'owl help | grep 
 err=$(owl veiw 2>&1); rc=$?; err2=$(owl lnae 2>&1); rc2=$?
 check "a mistyped add-on gets a suggestion too" '[ $rc -eq 2 ] && [ $rc2 -eq 2 ] && grep -q "did you mean .view.?" <<<"$err" && grep -q "did you mean .lane.?" <<<"$err2"'
 
+# Remotes: the owl of another machine, here another root behind a stand-in
+# for ssh. It does what ssh does with the command it is given, hands it to
+# the login shell over there, and fails as ssh does.
+export OWL_ROOT=$T/farroot
+rs=owlremote-$$; sessions="$sessions $rs"; mkdir -p "$T/ssh"
+cat > "$T/ssh/ssh" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$T/ssh/asked"
+while [ "\$1" != -- ]; do shift; done
+case \$2 in
+  nokey) echo "me@nokey: Permission denied (publickey)." >&2; exit 255;;
+  newhost) echo "Host key verification failed." >&2; exit 255;;
+  nowhere) echo "ssh: Could not resolve hostname nowhere: Name or service not known" >&2; exit 255;;
+  noowl) echo "sh: 1: exec: owl: not found" >&2; exit 127;;
+  oldowl) echo "owl: unknown command: serve" >&2; exit 2;;
+esac
+[ -e "$T/ssh/down" ] && { echo "ssh: connect to host box port 22: Connection refused" >&2; exit 255; }
+echo "Welcome to box"
+echo \$\$ > "$T/ssh/pid"
+export OWL_ROOT=$T/farroot
+exec sh -c "\$3"
+EOF
+chmod +x "$T/ssh/ssh"
+near() { env PATH="$T/ssh:$PATH" OWL_ROOT="$T/nearroot" owl "$@"; }
+git init -q "$T/boxrepo"
+A add bob cwd="$T/boxrepo"; A add bob-w1 lead=bob
+bq=$(owl bob send bob-w1 question --task ship -m "Is it built?" --no-wake)
+OWL_ROOT=$T/nearroot A add home
+OWL_ROOT=$T/nearroot owl home send home -m "Milk and eggs." --no-wake >/dev/null
+first=$(snap)
+out=$(near remote add box 2>&1); rc=$?
+check "a remote is added by its name alone, and its mail is copied" '[ $rc -eq 0 ] && grep -q "^added box (ssh://box): 2 agents, 1 messages" <<<"$out" && near remote ls | grep -q "^box  ssh://box  2 agents, 1 messages, [0-9]*s ago"'
+check "the far store is as it was, and the copy is for its owner alone" '[ "$(snap)" = "$first" ] && [ "$(stat -c %a "$T/nearroot/state/remotes/box")" = 700 ]'
+check "ssh never stops to ask" 'grep -q "BatchMode=yes.* -- box " "$T/ssh/asked"'
+said() { local out rc; out=$(near remote add "$1" 2>&1); rc=$?; [ $rc -eq 1 ] && grep -q -- "$2" <<<"$out" && [ ! -e "$T/nearroot/state/remotes/$1" ]; }
+check "what keeps a remote from working is said with what helps, and nothing stays" 'said nokey "ssh-copy-id nokey" && said newhost "run .ssh newhost. once" && said nowhere "give the address" && said noowl "cargo install owlpost" && said oldowl "older than 0.8.0"'
+near remote add box >/dev/null 2>&1; rc=$?; near remote add x -- -oProxyCommand=x >/dev/null 2>&1; rc2=$?; near remote add x 'ssh://a;b' >/dev/null 2>&1; rc3=$?; near remote rm x >/dev/null 2>&1; rc4=$?
+check "a name that is taken, an address that is none and an unknown remote exit 2" '[ "$rc$rc2$rc3$rc4" = 2222 ]'
+check "both words are no agent names, and remote has its page" '! A add remote 2>/dev/null && ! A add serve 2>/dev/null && owl help remote | grep -q "^usage: owl remote add" && owl help | grep -q "^  remote "'
+# A name that is a path here, and a root of this machine.
+out=$(near remote add other "$T/farroot" 2>&1); n=$(find "$OWL_ROOT/mail" -type f | wc -l | tr -d " ")
+check "another root of this machine is a remote too" 'grep -q "^added other ($T/farroot): 2 agents, $n messages" <<<"$out"'
+near remote rm box >/dev/null; near remote rm other >/dev/null
+check "rm leaves nothing of a remote" '[ -z "$(ls -A "$T/nearroot/state/remotes")" ] && near remote ls | grep -q "^no remotes"'
+near remote add ../x >/dev/null 2>&1; rc=$?
+check "a remote's name is no path" '[ $rc -eq 2 ]'
+
 # Lanes, with a stand-in for the Codex CLI: an optional trust dialog, the
 # handshake, then one inbox read per line typed into its pane. It runs owl
 # with no option and no variable of its own.
