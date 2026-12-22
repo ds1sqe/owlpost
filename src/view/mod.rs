@@ -64,7 +64,9 @@ runs the newest mail, whatever its room.
 A quiet room is counted, not listed: one that had no mail for a day, unless
 two of its people are here. `a` lists all rooms. `o` lists only the rooms
 where two are online, and of their people only these. Online is who `owl ls`
-lists and has listened within the hour, or is woken by the lanes.
+lists and has listened within the hour, or is woken by the lanes, unless the
+watchdog found it unreachable. Of a remote that has not answered for an hour
+nobody is.
 
 It only reads. Nothing is marked read, and no agent is woken.
 
@@ -145,6 +147,7 @@ fn command(argv: &[String]) -> Result<()> {
         name,
         store,
         mail: Mail::default(),
+        fresh: true,
     };
     let mut sources = Vec::new();
     if !args.flag("--local") {
@@ -217,14 +220,26 @@ struct Source {
     name: String,
     store: Store,
     mail: Mail,
+    /// Whether what it says of its agents is of the last hour: a remote
+    /// that is away longer says nothing of now.
+    fresh: bool,
 }
 
-/// The store an agent is in and what it is called there, by what it is
+/// Whether an agent that is here can be reached now: it has listened
+/// within the hour, or its lane wakes it and the watchdog has not found
+/// that this fails.
+fn is_online(source: &Source, name: &str) -> bool {
+    let ago = util::now().saturating_sub(source.store.last_beat(name));
+    let get = |key| source.store.get(name, key);
+    source.fresh && (ago <= 3600 || !get("notify").is_empty() && get("health") != "unreachable")
+}
+
+/// The source an agent is in and what it is called there, by what it is
 /// called here.
-fn home<'a>(sources: &'a [Source], name: &'a str) -> Option<(&'a Store, &'a str)> {
+fn home<'a>(sources: &'a [Source], name: &'a str) -> Option<(&'a Source, &'a str)> {
     let (source, bare) = name.split_once('/').unwrap_or(("", name));
     let source = sources.iter().find(|s| s.name == source)?;
-    Some((&source.store, bare))
+    Some((source, bare))
 }
 
 /// The agents of a source with what places each in a repository.
@@ -278,7 +293,7 @@ fn people(
                 .filter(|(mailbox, read)| *mailbox == name && read.is_none())
                 .count();
             let agent = known.iter().any(|agent| agent.name == name);
-            let Some((store, bare)) = home(sources, &name).filter(|_| agent) else {
+            let Some((source, bare)) = home(sources, &name).filter(|_| agent) else {
                 return Person {
                     name,
                     listening: false,
@@ -287,6 +302,7 @@ fn people(
                     gone: "unknown".into(),
                 };
             };
+            let store = &source.store;
             let state = store.get(bare, "state");
             Person {
                 listening: store.listening(bare),
@@ -412,6 +428,8 @@ fn watch(
             for source in &mut sources {
                 agents_now.extend(agents(source, &mut folders));
                 came |= source.mail.refresh(&source.store);
+                source.fresh = source.name.is_empty()
+                    || crate::remote::away(&source.store).is_none_or(|ago| ago <= 3600);
             }
             if came || agents_now != known {
                 known = agents_now;
@@ -426,14 +444,14 @@ fn watch(
                 .iter()
                 .map(|agent| agent.name.clone())
                 .filter(|name| {
-                    home(&sources, name).is_some_and(|(store, name)| !crate::gone(store, name))
+                    home(&sources, name)
+                        .is_some_and(|(source, name)| !crate::gone(&source.store, name))
                 })
                 .collect();
             online = here
                 .iter()
                 .filter(|name| {
-                    home(&sources, name)
-                        .is_some_and(|(store, name)| crate::unseen(store, name) != Some(None))
+                    home(&sources, name).is_some_and(|(source, name)| is_online(source, name))
                 })
                 .cloned()
                 .collect();

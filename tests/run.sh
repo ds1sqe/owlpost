@@ -695,6 +695,29 @@ check "the viewer has its page, and its word is no agent name" 'owl help | grep 
 err=$(owl veiw 2>&1); rc=$?; err2=$(owl lnae 2>&1); rc2=$?
 check "a mistyped add-on gets a suggestion too" '[ $rc -eq 2 ] && [ $rc2 -eq 2 ] && grep -q "did you mean .view.?" <<<"$err" && grep -q "did you mean .lane.?" <<<"$err2"'
 
+# Who is online: only an agent that has listened within the hour, or that a
+# wake-up reaches. Each of these is silent for three days.
+export OWL_ROOT=$T/onlineroot
+A add lead notify=lane; A add w1 lead=lead notify=lane; A add w2 lead=lead notify=lane
+owl --as lead send w1 --task ship -m "Ship it on Friday." --no-wake >/dev/null
+owl --as lead send w2 --task pack -m "Pack it first." --no-wake >/dev/null
+owl --as lead send postmaster -m "An idea for owl." --no-wake >/dev/null
+for n in lead w1 w2 postmaster; do owl --as $n wait --timeout 1 >/dev/null 2>&1 & done; sleep 1.5
+for n in w1 w2 postmaster; do touch -d "3 days ago" "$OWL_ROOT/state/agents/$n/watch"; done
+A set w1 health=unreachable
+vquit() { tmux send-keys -t "=$vs:" q 2>/dev/null; for _ in $(seq 20); do tmux has-session -t "=$vs" 2>/dev/null || return 0; sleep 0.25; done; return 1; }
+vquit; view off; shows "general"; tmux send-keys -t "=$vs:" o; shows "People online"; shot=$(screen)
+check "silent for days, postmaster is not online, nor who the watchdog cannot reach" 'grep -q "^│○ lead " <<<"$shot" && ! grep -q "^│○ postmaster" <<<"$shot" && ! grep -q "│  ship " <<<"$shot"'
+check "an agent that its wake-up reaches is, however long it is silent" 'grep -q "│  pack " <<<"$shot"'
+vquit
+OWL_ROOT=$T/awayroot A add me; OWL_ROOT=$T/awayroot owl remote add box "$OWL_ROOT" >/dev/null
+away=$T/awayroot/state/remotes/box; echo "url: $T/nowhere" > "$away/remote"
+find "$away" -name seen | xargs touch -d "3 days ago"
+far=$OWL_ROOT; export OWL_ROOT=$T/awayroot
+view off; shows "box: \|box away"; tmux send-keys -t "=$vs:" o; shows "box: nobody online"; ok1=$?
+echo "url: $far" > "$away/remote"; shows "│  pack "; ok2=$?; vquit
+check "nobody of a remote that is away for days is, until it answers again" '[ $ok1 -eq 0 ] && [ $ok2 -eq 0 ]'
+
 # Remotes: the owl of another machine, here another root behind a stand-in
 # for ssh. It does what ssh does with the command it is given, hands it to
 # the login shell over there, and fails as ssh does.
