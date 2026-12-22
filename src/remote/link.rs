@@ -331,6 +331,13 @@ impl Far {
     }
 }
 
+/// The same version as here, which may be one that is not installed
+/// unless it is asked for.
+const INSTALL: &str = concat!(
+    "cargo install owlpost --version ",
+    env!("CARGO_PKG_VERSION")
+);
+
 /// What went wrong before owl answered over there, and what helps.
 fn explain(url: &Url, name: &str, code: Option<i32>, said: &str) -> String {
     let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty());
@@ -359,9 +366,9 @@ fn explain(url: &Url, name: &str, code: Option<i32>, said: &str) -> String {
             "no host {host} is known: give the address, `owl remote add {name} me@host`, or put it in ~/.ssh/config"
         )
     } else if code == Some(127) || has("owl: not found") || has("owl: command not found") {
-        "there is no owl on it: `cargo install owlpost` there".into()
+        format!("there is no owl on it: `{INSTALL}` there")
     } else if has("unknown command: serve") {
-        "its owl is older than 0.8.0: `cargo install owlpost` there".into()
+        format!("its owl is older than 0.8.0: `{INSTALL}` there")
     } else if code == Some(255) {
         "ssh does not get there".into()
     } else {

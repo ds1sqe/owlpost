@@ -738,7 +738,7 @@ check "a remote is added by its name alone, and its mail is copied" '[ $rc -eq 0
 check "the far store is as it was, and the copy is for its owner alone" '[ "$(snap)" = "$first" ] && [ "$(stat -c %a "$T/nearroot/state/remotes/box")" = 700 ]'
 check "ssh never stops to ask" 'grep -q "BatchMode=yes.* -- box " "$T/ssh/asked"'
 said() { local out rc; out=$(near remote add "$1" 2>&1); rc=$?; [ $rc -eq 1 ] && grep -q -- "$2" <<<"$out" && [ ! -e "$T/nearroot/state/remotes/$1" ]; }
-check "what keeps a remote from working is said with what helps, and nothing stays" 'said nokey "ssh-copy-id nokey" && said newhost "run .ssh newhost. once" && said nowhere "give the address" && said noowl "cargo install owlpost" && said oldowl "older than 0.8.0" && said changed "has CHANGED" && said noise "cargo install owlpost"'
+check "what keeps a remote from working is said with what helps, and nothing stays" 'said nokey "ssh-copy-id nokey" && said newhost "run .ssh newhost. once" && said nowhere "give the address" && said noowl "cargo install owlpost" && said oldowl "older than 0.8.0: .cargo install owlpost --version $(owl --version | cut -d" " -f2). there" && said changed "has CHANGED" && said noise "cargo install owlpost"'
 near remote add box >/dev/null 2>&1; rc=$?; near remote add x -- -oProxyCommand=x >/dev/null 2>&1; rc2=$?; near remote add x 'ssh://a;b' >/dev/null 2>&1; rc3=$?; near remote rm x >/dev/null 2>&1; rc4=$?
 check "a name that is taken, an address that is none and an unknown remote exit 2" '[ "$rc$rc2$rc3$rc4" = 2222 ]'
 check "both words are no agent names, and remote has its page" '! A add remote 2>/dev/null && ! A add serve 2>/dev/null && owl help remote | grep -q "^usage: owl remote add" && owl help | grep -q "^  remote "'
