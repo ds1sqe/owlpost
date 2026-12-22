@@ -705,16 +705,20 @@ fn inbox(ctx: &Ctx, a: &Args) -> Result<u8> {
 }
 
 /// A message's file as `--full` prints it, below its `==>` line. A line of
-/// the file that starts like one gets a `>` before it, as mbox does with
-/// `From `, so a line that starts with `==>` is always owl's own. What
-/// may come before it unseen does not hide such a start: blanks, signs
-/// that are not drawn, any character that is not plain ASCII.
-// ponytail: signs that only look like `==>` (full-width ones) pass. A
-// table of look-alikes when someone tries that.
+/// the file that reads like the start of one gets a `>` before it, as
+/// mbox does with `From `. Only the ASCII signs of a line are looked at:
+/// blanks and signs that are not drawn may stand before `==>` or in it.
+/// Where they start with `==>`, after any `>`, the line is quoted, so a
+/// line that reads `==> ...` with no `>` before it is owl's own.
+// ponytail: signs that only look like `==>` (full-width ones) pass, and a
+// line in another writing whose first ASCII signs are `==>` is quoted for
+// nothing. A table of what is not drawn, and of look-alikes, when either
+// matters.
 fn whole(raw: &str) -> String {
     let quote = |line: &str| {
-        let start = line.trim_start_matches(|c: char| c == '>' || !c.is_ascii_graphic());
-        format!("{}{line}", if start.starts_with("==>") { ">" } else { "" })
+        let seen = line.chars().filter(char::is_ascii_graphic);
+        let mark = seen.skip_while(|c| *c == '>').take(3).eq("==>".chars());
+        format!("{}{line}", if mark { ">" } else { "" })
     };
     let lines: Vec<String> = raw.trim_end_matches('\n').split('\n').map(quote).collect();
     lines.join("\n")

@@ -111,8 +111,12 @@ fn command(argv: &[String]) -> Result<()> {
     // Told to end, it leaves the terminal as it found it. Told again
     // before it has, it ends at once: it may be stuck on a folder or a
     // terminal that does not answer. A hangup is not caught and ends it
-    // as it ends any program: the terminal is gone, there is nothing to
-    // put back, and waiting for a key from it would never return.
+    // as it ends any program: it comes when the terminal is gone, and
+    // then there is nothing to put back and no key to wait for.
+    // ponytail: a hangup sent by hand leaves a terminal that is still
+    // there in raw mode (`reset` puts it right), and a viewer made to
+    // ignore hangups waits on a closed terminal for ever. A thread that
+    // puts the terminal back and exits, when either matters.
     let ended = Arc::new(AtomicBool::new(false));
     for signal in [SIGTERM, SIGINT] {
         let _ = flag::register_conditional_shutdown(signal, 1, Arc::clone(&ended));

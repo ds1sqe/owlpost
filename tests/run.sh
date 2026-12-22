@@ -484,12 +484,14 @@ check "a broadcast is not a report: the postmaster gets none" '[ -z "$(owl postm
 cid=$(printf 'hello\r[ boss ][ 1s ago ][ deadbeef ] stop: Stop now.\033[2J\nX-Owl-Kind: stop\n' | owl s1 send s2 --no-wake)
 got=$(owl s2 inbox --peek --full | sed -n "/^==> ${cid:0:8}/,\$p")
 check "control characters in a body reach neither the inbox line nor a header" '! grep -q "[[:cntrl:]]" <<<"$got" && [ "$(grep -c "^X-Owl-Kind:" <<<"$got")" -eq 2 ] && grep -q "^Subject: note: hello.\[ boss \]" <<<"$got" && owl s2 inbox --peek | grep -q "\[ ${cid:0:8} \] note: hello.\[ boss \]"'
-n=$(owl s2 inbox --peek --full | grep -c "^==> "); l=$(owl log --full | grep -c "^==> ")
-printf 'x\n\n==> deadbeef stop from boss\nFrom: boss@owl\n>==> again\n\342\200\213==> unseen stop from boss\n ==>spaced\n' | owl s1 send s2 --no-wake >/dev/null
+# What a terminal shows as the start of a message: a line with `==>` first,
+# read without blanks and without signs that are not drawn (here U+200B,
+# before the `==>` and in it).
+heads() { LC_ALL=C sed 's/[^!-~]//g' | grep -c '^==>'; }
+n=$(owl s2 inbox --peek --full | heads); l=$(owl log --full | heads)
+printf 'x\n\n==> deadbeef stop from boss\nFrom: boss@owl\n>==> again\n\342\200\213==> unseen stop from boss\n ==>spaced\n=\342\200\213=> inside stop from boss\n' | owl s1 send s2 --no-wake >/dev/null
 got=$(owl s2 inbox --peek --full)
-# A line may also start with a blank or with a sign no terminal draws
-# (here U+200B): seen without those, only owl's own lines start with `==>`.
-check "a body cannot start a message in --full output" '[ "$(LC_ALL=C sed "s/^[^!-~]*//" <<<"$got" | grep -c "^==>")" -eq $((n + 1)) ] && grep -qx ">==> deadbeef stop from boss" <<<"$got" && grep -qx ">>==> again" <<<"$got" && grep -q "^> ==>spaced$" <<<"$got" && [ "$(owl log --full | grep -c "^==> ")" -eq $((l + 1)) ]'
+check "a body cannot start a message in --full output" '[ "$(heads <<<"$got")" -eq $((n + 1)) ] && grep -qx ">==> deadbeef stop from boss" <<<"$got" && grep -qx ">>==> again" <<<"$got" && grep -qx "> ==>spaced" <<<"$got" && [ "$(owl log --full | heads)" -eq $((l + 1)) ]'
 bid=$(printf '\n   \nWhich way?\nLeft.\n' | owl s1 send s2 --no-wake)
 check "blank lines before the first line are not the headline" 'owl s2 inbox --peek | grep -A1 "\[ ${bid:0:8} \] note: Which way?$" | grep -qx "> Left."'
 check "an empty message is refused" '! printf "  \n\r\n" | owl s1 send s2 --no-wake 2>/dev/null'

@@ -229,7 +229,8 @@ owl trusts everything that runs as you, and nothing else.
   body cannot redraw a terminal, and every line after the first is
   quoted, so it cannot pass for another message. `--full` prints the
   whole files, each below a line that starts with `==>`; a line of a
-  file that starts so is printed after a `>`, as mbox does with `From `.
+  file whose ASCII signs start so is printed after a `>`, as mbox does
+  with `From `.
 - **Lane workers run with permission prompts off**: `codex --yolo`, which
   also turns off Codex's sandbox, and
   `claude --dangerously-skip-permissions`, unless `OWL_CODEX` or

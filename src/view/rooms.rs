@@ -401,9 +401,9 @@ pub mod tests {
         for name in ["lead", "gone", "sub"] {
             assert_eq!((sure(name), any(name)), (None, Some("reovim")), "{name}");
         }
-        // Nothing else places the human's agent. Everyone below it counts,
-        // those placed by their lead as well: four in atlas, three in
-        // reovim, though only one folder is in atlas.
+        // Nothing else places the human's agent. Who is surely placed
+        // below it counts, by a lead as well as by a folder: four in
+        // atlas, three in reovim. Those placed by a guess do not.
         assert_eq!((sure("user"), any("user")), (None, Some("atlas")));
         // Nobody below, nobody above, or only each other.
         let nowhere = Places::of(&[

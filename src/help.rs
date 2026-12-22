@@ -305,7 +305,8 @@ one line.
   --peek       print without marking anything read
   --full       the whole file of each message, with every mail header,
                below a line `==> <id> <kind> from <sender>`. A line of
-               the file that starts with `==>` is printed after a `>`
+               the file whose ASCII signs start with `==>` is printed
+               after a `>`
 
 Examples:
   owl inbox

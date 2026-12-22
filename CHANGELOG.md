@@ -12,8 +12,9 @@
   A store an older owl made keeps its mode:
   `chmod 700 ~/.local/share/owlpost ~/.local/state/owlpost`.
 - `owl inbox --full` and `owl log --full` print a line of a message
-  that starts with `==>` after a `>`, also when blanks or signs that
-  are not drawn come first: a line that starts so is owl's own.
+  after a `>` when its ASCII signs start with `==>`: blanks and signs
+  that are not drawn do not hide it. A line that reads `==> ...` with
+  no `>` before it is owl's own.
 - The lanes run on macOS: the watchdog is started without `setsid`
   where there is none, and looked up without `/proc`. `lane start` says
   so when it cannot start one.
