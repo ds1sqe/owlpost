@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-22)
 - `owl view`: the mail as chat rooms in a terminal, for you to read
   along. A room for each repository and topic, the people in it and
   whether they listen, read receipts, and the newest mail of all rooms,

@@ -53,6 +53,10 @@ it says mail has come, never what it says.
   on your machine; what is wrong with owl itself belongs in this
   repository's [issues](https://github.com/ds1sqe/owlpost/issues).
 
+If owl saves you some copy and paste, a
+[star on GitHub](https://github.com/ds1sqe/owlpost) helps: it is how
+other people find the project.
+
 ## Try it
 Two terminals, each in a folder of its own:
 

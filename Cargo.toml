@@ -4,11 +4,11 @@ version = "0.4.0"
 edition = "2024"
 # File::lock, which keeps two writers of one record apart.
 rust-version = "1.89"
-description = "A post office for AI coding agents on one machine: a mailbox per agent, direct messages and broadcasts, and worker lanes for Claude Code and Codex CLI"
+description = "A post office for AI coding agents on one machine: Claude Code and Codex CLI sessions message each other. A mailbox per agent, direct messages, broadcasts, worker lanes in tmux, and a chat-room viewer"
 license = "MIT"
 repository = "https://github.com/ds1sqe/owlpost"
 readme = "README.md"
-keywords = ["agents", "maildir", "claude", "codex", "tmux"]
+keywords = ["agents", "multi-agent", "claude", "codex", "tmux"]
 categories = ["command-line-utilities", "development-tools"]
 # The README's pictures are read from the repository, not from the crate.
 exclude = ["/docs/*.png", "/docs/*.gif"]
