@@ -156,7 +156,14 @@ owl lane stop op-w >/dev/null
 check "lane stop closes what its lane had open" '[ -z "$(opened op-lead)" ]'
 A set op-w state=ok; d4=$(send op-w op-lead done --task d <<<"third")
 check "also when it starts again, which opens only what is new" '[ "$(opened op-lead)" = "waitsforme ${d4:0:8} " ]'
-A rm op-w 2>/dev/null; A set op-w state=stopped; A rm op-w
+A set op-w state=stopped since=; owl lane start op-w "$T" d brief.md --lead op-lead --kind claude --no-tmux >/dev/null 2>&1 & lp=$!
+for _ in $(seq 20); do [ "$(A get op-w state)" = starting ] && break; sleep 0.2; done; kill "$lp"
+check "a lane that an older owl stopped opens nothing old when it starts again" '[ "$(A get op-w state)" = starting ] && [ -z "$(opened op-lead)" ]'
+oq=$(send op-w op-lead question <<<"still there?"); A set op-w state=stopped; A rm op-w; A add op-w
+check "nor does a forgotten agent whose name is taken again" '[ -z "$(opened op-lead)" ]'
+A rm op-w; owl --as nobody-here open >/dev/null 2>&1; rc=$?
+check "open for one who is no agent fails" '[ $rc -eq 2 ]'
+owl lane super stop >/dev/null; rm -rf "$T/.owl"
 
 # Integration smoke: question -> answer -> ack through inboxes only.
 q=$(send w1 lead question --task t1 --refs "plan:t1,file:src/a.rs:40" <<<"port 4700 or 4701?")
@@ -274,7 +281,7 @@ check "stop with no server for its home succeeds" '[ $rc -eq 0 ] && grep -q "sto
 export OWL_ROOT=$T/super; mkdir -p "$OWL_ROOT/bin"; log=$OWL_ROOT/codex.log
 printf '#!/usr/bin/env bash\n[ -e %q ] && exit 1\necho "$*" >> %q\n' "$OWL_ROOT/codex.fail" "$log" > "$OWL_ROOT/bin/codex"
 printf '#!/bin/sh\necho "$*" >> %q\n' "$OWL_ROOT/notified" > "$OWL_ROOT/bin/notify-send"; chmod +x "$OWL_ROOT/bin/"*
-super() { PATH=$OWL_ROOT/bin:$PATH OWL_SUPER_TICK=1 OWL_SUSPECT=2 OWL_UNREACHABLE=4 OWL_REWAKE=1 OWL_JITTER=0 timeout "$1" owl lane super; }
+super() { PATH=$OWL_ROOT/bin:$PATH OWL_SUPER_TICK=1 OWL_SUSPECT=${OWL_SUSPECT:-2} OWL_UNREACHABLE=${OWL_UNREACHABLE:-4} OWL_REWAKE=1 OWL_JITTER=0 timeout "$1" owl lane super; }
 sess=owltest-$$; sessions="$sessions ${sess}a ${sess}b ${sess}c ${sess}d ${sess}e"
 fakepane() { tmux new-session -d -s "$1" -x 120 -y 10 "bash -c 'echo \"$2\"; exec cat'"; tmux set -t "=$1:" remain-on-exit on >/dev/null; }
 fakepane "${sess}a" "› Ask Codex to do anything"
@@ -349,7 +356,9 @@ check "the lead's status names the one that stopped reading" 'owl --as boss stat
 check "lane ls tells a lane from an agent I lead" 'owl --as boss lane ls | grep -q "^agent   mgr: 1 unread, not listening" && owl --as boss lane ls | grep -q "^lane    w4: "'
 check "no desktop notification by default" '[ ! -e "$OWL_ROOT/notified" ]'
 check "a starting agent's mail is left to its start" '! grep -q "w15" <<<"$slog"'
-A set w15 state=ok epoch=0a0b0c0d; super 8 >/dev/null 2>&1
+A set w15 state=ok epoch=0a0b0c0d; OWL_SUSPECT=1 OWL_UNREACHABLE=2 super 15 >/dev/null 2>&1
+check "a watchdog started anew does not report the same lane again" '[ "$(A get mute health)" = unreachable ] && [ "$(grep -c "note to boss: mute: unreachable" "$OWL_ROOT/state/log/owl.log")" -eq 1 ]'
+check "the lead of a Claude worker without a pane is told in the end" 'grep -qE "note to boss: blind: unreachable \(no liveness for 1[0-9]s" "$OWL_ROOT/state/log/owl.log"'
 check "and woken once it is ok" 'grep -q "w15" "$OWL_ROOT/state/log/owl.log"'
 
 # The directory is stored absolute, whatever cwd set it.
@@ -794,6 +803,9 @@ hookrun() { OWL_AGENT=$2 OWL_HOOK_WAIT=$1 owl lane hook; }
 send boss2 hk note <<<"the answer is 42" >/dev/null
 err=$(hookrun 2 hk 2>&1 >/dev/null </dev/null); rc=$?
 check "with mail, the hook exits 2 and gives it to the model, read" '[ $rc -eq 2 ] && grep -q "^OWL: mail for hk came in as you were finishing" <<<"$err" && grep -q "note: the answer is 42$" <<<"$err" && [ -z "$(ls "$OWL_ROOT/mail/hk/new")" ]'
+owl boss2 send hk -m "in passing" --no-wake >/dev/null
+check "quiet mail does not end the hook's wait" 'hookrun 1 hk </dev/null 2>/dev/null && [ -n "$(ls "$OWL_ROOT/mail/hk/new")" ]'
+owl hk inbox >/dev/null
 hookrun 4 hk >/dev/null 2>&1 </dev/null & hp=$!; sleep 1.5
 check "while it waits the worker is listening" 'owl --as hk status | grep -q "^listen  yes"'
 kill -9 "$hp" 2>/dev/null; wait "$hp" 2>/dev/null; sleep 11
@@ -861,6 +873,8 @@ out=$(told "--kind claude")
 check "another CLI does not inherit it" 'grep -qF "claude --dangerously-skip-permissions \"" <<<"$out" && [ -z "$(A get mo model)" ]'
 out=$(told "--kind claude --model opus[1m]" OWL_CLAUDE="my-claude --fast")
 check "and it is added to a command of your own" 'grep -qF "my-claude --fast --model \"opus[1m]\" " <<<"$out"'
+out=$(fresh "$L" owl lane ls)
+check "lane ls shows the model of a lane without tmux too" 'grep -qE "^agent   mo: .*listening, model opus\[1m\]$" <<<"$out"'
 owl lane super stop >/dev/null
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

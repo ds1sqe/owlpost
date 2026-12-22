@@ -465,6 +465,11 @@ impl Store {
         let lock = File::create(dir.join(".lock"))?;
         lock.lock()?;
         let mut record = self.record(agent);
+        // Mail from before belongs to another agent of this name, or to
+        // none (`owl open`).
+        if !self.registered(agent) {
+            set_kv(&mut record, "since", &util::stamp_now());
+        }
         for (key, value) in pairs {
             let key_ok =
                 !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');

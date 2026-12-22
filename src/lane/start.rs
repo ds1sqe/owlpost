@@ -213,6 +213,12 @@ pub fn start(store: &Store, s: &Start) -> Result<String> {
         }
     }
 
+    // Stopped by an owl that wrote no time: what it had open is over.
+    if store.get(s.name, "since").is_empty()
+        && matches!(store.get(s.name, "state").as_str(), "stopped" | "failed")
+    {
+        store.put(s.name, &[("since", &util::stamp_now())])?;
+    }
     // The inbox survives a restart, so a new incarnation reads what it missed.
     store.put(
         s.name,
@@ -650,7 +656,7 @@ pub fn stop(store: &Store, name: &str) -> Vec<String> {
     // What it had open ends here, also when a lane of its name starts anew
     // (`owl open`). Written last: it may have sent something as it quit.
     if store.registered(name) {
-        let _ = store.put(name, &[("stopped", &util::stamp_now())]);
+        let _ = store.put(name, &[("since", &util::stamp_now())]);
     }
     did.push(format!("stopped {name}"));
     did

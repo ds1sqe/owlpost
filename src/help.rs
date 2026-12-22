@@ -449,7 +449,8 @@ owner, cwd, pane, tmux, wait and state there, and reads these:
            listening (`lane`). The add-on writes it, and `owl init` clears it:
            a wake-up belongs to the session it was set up for.
   state    stopped or failed means the agent is gone.
-  stopped  when its lane was stopped: `owl open` lists nothing from before.
+  since    when it was made, or its lane last stopped: `owl open` lists
+           nothing from before.
   lead     the agent that answers for this one: `owl status` of the lead
            lists it when it has stopped reading its mail, and an add-on may
            tell the lead so. `owl init --lead` writes it.

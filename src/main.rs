@@ -817,8 +817,8 @@ fn headline(m: &Message, who: &str, more: &str) -> String {
 /// Every message that still waits for a reply of whom it was sent to,
 /// oldest first. The mail itself says so: a reply names what it answers.
 /// A newer `done` of a task takes the place of the older one, and what an
-/// agent had open ends with it: when its lane was stopped (`stopped`, a
-/// message stamp, in its record), or it was forgotten.
+/// agent had open ends with it, when its lane is stopped or it is
+/// forgotten: `since`, a message stamp in its record, is where it starts.
 // ponytail: reads every message of the store, as `log` does. An index by
 // id when that is felt.
 fn waiting(store: &Store) -> Vec<Message> {
@@ -826,7 +826,7 @@ fn waiting(store: &Store) -> Vec<Message> {
         .agents()
         .into_iter()
         .map(|name| {
-            let at = store.get(&name, "stopped");
+            let at = store.get(&name, "since");
             // Stopped by an owl that wrote no time: all it had is over.
             let at = if at.is_empty() && gone_for_good(store, &name) {
                 "~".to_string()
@@ -868,7 +868,7 @@ fn open(ctx: &Ctx, who: Option<&String>) -> Result<u8> {
             return Err(nobody(who));
         }
         Some(who) => who,
-        None => ctx.me()?,
+        None => ctx.my_inbox()?,
     };
     let (mine, others): (Vec<Message>, Vec<Message>) = waiting(&ctx.store)
         .into_iter()

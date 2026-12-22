@@ -267,12 +267,16 @@ impl Sup<'_> {
     /// written down, and what its lead hears about is mail it leaves unread
     /// (`mail`).
     fn health(&mut self, agent: &str, now: u64, was: &str, hush: bool) -> String {
+        // A Claude lane with no owl pane to ask. In a long command it looks
+        // like one that is gone, so it gets more time.
+        let blind =
+            self.store.get(agent, "kind") == "claude" && self.store.get(agent, "owner") != "owl";
         if self.alive(agent) {
             self.track(agent).down_since = None;
             if !was.is_empty() && was != "ok" {
                 let _ = self.store.update(agent, &[("health", "ok")]);
                 let what = format!("recovered (was {was})");
-                if hush || was != "unreachable" {
+                if (hush && !blind) || was != "unreachable" {
                     self.log(&format!("{agent}: {what}"));
                 } else {
                     self.tell(agent, &what);
@@ -281,13 +285,11 @@ impl Sup<'_> {
             return "ok".into();
         }
         let down = now - *self.track(agent).down_since.get_or_insert(now);
-        // With no owl pane to ask, a Claude agent in a long command looks
-        // like one that is gone: it gets more time.
-        let blind =
-            self.store.get(agent, "kind") == "claude" && self.store.get(agent, "owner") != "owl";
         let health = if down >= self.unreachable * if blind { 5 } else { 1 } {
             "unreachable"
-        } else if down >= self.suspect {
+        } else if down >= self.suspect && was != "unreachable" {
+            // A watchdog started anew counts from zero, but the lead was
+            // told already, and is to hear of the recovery.
             "suspect"
         } else {
             was
@@ -295,7 +297,7 @@ impl Sup<'_> {
         if health != was {
             let _ = self.store.update(agent, &[("health", health)]);
             let what = format!("{health} (no liveness for {down}s)");
-            if hush || health == "suspect" {
+            if (hush && !blind) || health == "suspect" {
                 self.log(&format!("{agent}: {what}"));
             } else {
                 self.tell(agent, &what);

@@ -171,11 +171,11 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
                     continue;
                 }
                 let unread = ctx.store.unread(&lane).len();
+                let model = match get("model") {
+                    "-" => String::new(),
+                    model => format!(", model {model}"),
+                };
                 if get("owner") == "owl" {
-                    let model = match get("model") {
-                        "-" => String::new(),
-                        model => format!(", model {model}"),
-                    };
                     out!(
                         "lane    {lane}: {} (health {}), task {}{model}, {unread} unread",
                         get("state"),
@@ -189,7 +189,7 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
                     } else {
                         "not "
                     };
-                    out!("agent   {lane}: {unread} unread, {listens}listening");
+                    out!("agent   {lane}: {unread} unread, {listens}listening{model}");
                 }
             }
             match sup::running(&ctx.store) {
