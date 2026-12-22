@@ -718,7 +718,9 @@ esac
 echo "Welcome to box"
 echo \$\$ > "$T/ssh/pid"
 export OWL_ROOT=$T/farroot
-exec sh -c "\$3"
+# `exec` in it too: dash keeps a shell for the command otherwise, and the
+# checks end this process to cut the connection.
+exec sh -c "exec \$3"
 EOF
 chmod +x "$T/ssh/ssh"
 near() { env PATH="$T/ssh:$PATH" OWL_ROOT="$T/nearroot" owl "$@"; }
