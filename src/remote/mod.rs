@@ -24,7 +24,7 @@ mod serve;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, Read};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(feature = "view")]
 use std::thread;
 
@@ -231,8 +231,20 @@ impl Remote {
     fn remove(&self) -> Result<()> {
         let away = self.dir.with_file_name(format!(".{}", util::uuid()?));
         fs::rename(&self.dir, &away)?;
-        Ok(fs::remove_dir_all(away)?)
+        Ok(erase(&away)?)
     }
+}
+
+/// Delete a copy, its lock after all mail: cut off, `sweep` goes on.
+fn erase(dir: &Path) -> io::Result<()> {
+    let _ = fs::remove_file(dir.join("incoming"));
+    for part in ["mail", "state"] {
+        match fs::remove_dir_all(dir.join(part)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    fs::remove_dir_all(dir)
 }
 
 /// Delete what an `add` or `rm` that was cut off left. One that is at
@@ -243,7 +255,7 @@ fn sweep(store: &Store) {
         let hidden = entry.file_name().to_string_lossy().starts_with('.');
         let lock = File::open(entry.path().join("lock"));
         if hidden && lock.is_ok_and(|lock| lock.try_lock().is_ok()) {
-            let _ = fs::remove_dir_all(entry.path());
+            let _ = erase(&entry.path());
         }
     }
 }

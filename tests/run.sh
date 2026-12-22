@@ -786,7 +786,8 @@ near remote rm box >/dev/null; near remote rm other >/dev/null
 sleep 2
 check "rm leaves nothing of a remote, also under a viewer" '[ -z "$(ls -A "$T/nearroot/state/remotes")" ] && near remote ls | grep -q "^no remotes"'
 near remote add ../x >/dev/null 2>&1; rc=$?
-rquit
+near remote add box >/dev/null; sleep 4; owl bob send bob-w1 --task ship -m "Once more." --no-wake >/dev/null; rshows "Once more"; ok1=$?; rquit
+check "one that is added again is followed again by a viewer that still runs" '[ $ok1 -eq 0 ]'
 check "a remote's name is no path" '[ $rc -eq 2 ]'
 
 # Lanes, with a stand-in for the Codex CLI: an optional trust dialog, the

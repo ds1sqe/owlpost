@@ -3,14 +3,15 @@
 //! before they become paths, and sizes before they are read.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, BufReader, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
 #[cfg(feature = "view")]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -161,6 +162,18 @@ impl Pipe {
     }
 }
 
+fn writer(mut to: ChildStdin) -> Sender<Vec<u8>> {
+    let (sender, said) = mpsc::channel::<Vec<u8>>();
+    thread::spawn(move || {
+        while let Ok(said) = said.recv() {
+            if to.write_all(&said).is_err() {
+                return;
+            }
+        }
+    });
+    sender
+}
+
 impl Read for Pipe {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         let asked = Instant::now();
@@ -187,8 +200,9 @@ impl Read for Pipe {
 /// `owl serve` at work over there.
 pub struct Far {
     child: Child,
-    /// `None` once it was closed.
-    to: Option<BufWriter<ChildStdin>>,
+    /// What it is to be told, written on a thread of its own: it may not
+    /// read. `None` once it was closed.
+    to: Option<Sender<Vec<u8>>>,
     from: BufReader<Pipe>,
     /// Whether it was told what the copy holds.
     said: bool,
@@ -243,7 +257,7 @@ impl Far {
         LIVE.fetch_add(1, Ordering::SeqCst);
         let mut far = Far {
             child,
-            to: Some(BufWriter::new(to)),
+            to: Some(writer(to)),
             from: BufReader::new(Pipe::new(from)),
             said: false,
             agents: HashMap::new(),
@@ -260,7 +274,9 @@ impl Far {
                 }
                 Ok(Some(_)) => {}
                 Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-                    silent = true;
+                    // One that ended and left something at work is not
+                    // silent: its code says why.
+                    silent = matches!(far.child.try_wait(), Ok(None));
                     break;
                 }
                 Err(_) if STOP.load(Ordering::SeqCst) => return Err("owl ends".into()),
@@ -295,18 +311,22 @@ impl Far {
     /// `held` says whether the copy is still ours to write to.
     pub fn look(&mut self, remote: &Remote, held: &dyn Fn() -> bool) -> io::Result<()> {
         let copy = remote.copy();
-        let to = self.to.as_mut().ok_or_else(|| io::Error::other("closed"))?;
+        let to = self.to.as_ref().ok_or_else(|| io::Error::other("closed"))?;
+        // ponytail: the 20 s for an answer hold for sending this list as
+        // well, 70 bytes a letter. A longer wait when a link is that slow.
+        let mut ask = Vec::new();
         if !self.said {
             let have = paths(&copy);
             let have: Vec<&String> = have.iter().filter(|path| letter(path).is_some()).collect();
-            writeln!(to, "have {}", have.len())?;
+            writeln!(ask, "have {}", have.len())?;
             for path in have {
-                writeln!(to, "{path}")?;
+                writeln!(ask, "{path}")?;
             }
             self.said = true;
         }
-        writeln!(to, "look")?;
-        to.flush()?;
+        writeln!(ask, "look")?;
+        to.send(ask)
+            .map_err(|_| io::Error::other("the connection ended"))?;
         take(&mut self.from, remote, &copy, &mut self.agents, held)
     }
 }
@@ -394,7 +414,7 @@ fn take(
                 let mut record = vec![0; size as usize];
                 from.read_exact(&mut record)?;
                 let record = record_of(&String::from_utf8_lossy(&record));
-                agent(copy, name, (beat, listens == "on", record), ahead, known)?;
+                agent(remote, name, (beat, listens == "on", record), ahead, known)?;
                 there.insert(name.to_string());
                 if there.len() > AGENTS {
                     return Err(wrong("more agents than", &AGENTS.to_string()));
@@ -402,7 +422,7 @@ fn take(
             }
             ["move", was, is] if letter(was).is_some() && letter(was) == letter(is) => {
                 let is = copy.mail.join(is);
-                make(copy, &is)?;
+                make(&remote.dir, is.parent())?;
                 fs::rename(copy.mail.join(was), is)?;
             }
             ["gone", path] if letter(path).is_some() => {
@@ -424,7 +444,7 @@ fn take(
                 }
                 stamp(&file, at, ahead)?;
                 let path = copy.mail.join(path);
-                make(copy, &path)?;
+                make(&remote.dir, path.parent())?;
                 fs::rename(side, path)?;
                 // The first answer is long, but it is an answer.
                 if touched.elapsed() > Duration::from_secs(1) {
@@ -445,9 +465,21 @@ fn take(
     seen()
 }
 
-/// The folder a letter goes to. All that `all_paths` looks at is made.
-fn make(copy: &Store, path: &Path) -> io::Result<()> {
-    path.parent().map_or(Ok(()), |dir| copy.make_dir(dir))
+/// Make a folder of the copy, step by step from the copy's own, which is
+/// not made: when that is gone, the remote was removed.
+fn make(copy: &Path, dir: Option<&Path>) -> io::Result<()> {
+    let Some(dir) = dir.filter(|dir| !dir.is_dir()) else {
+        return Ok(());
+    };
+    let mut at = copy.to_path_buf();
+    for step in dir.strip_prefix(copy).map_err(io::Error::other)? {
+        at.push(step);
+        match DirBuilder::new().mode(0o700).create(&at) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// What the viewer needs of a record, as far as it is what it should be.
@@ -464,7 +496,7 @@ fn record_of(text: &str) -> String {
 }
 
 fn agent(
-    copy: &Store,
+    remote: &Remote,
     name: &str,
     now: (u64, bool, String),
     ahead: i64,
@@ -475,9 +507,9 @@ fn agent(
         return Ok(());
     }
     let (beat, listens, record) = &now;
-    let dir = copy.state.join("agents").join(name);
+    let dir = remote.copy().state.join("agents").join(name);
     if was.is_none_or(|was| was.2 != *record) {
-        copy.make_dir(&dir)?;
+        make(&remote.dir, Some(&dir))?;
         fs::write(dir.join("agent.new"), record)?;
         fs::rename(dir.join("agent.new"), dir.join("agent"))?;
     }
@@ -511,7 +543,7 @@ pub fn stop() {
     }
 }
 
-/// Keep the copy up to date as long as the remote is there. One at a
+/// Keep the copy up to date whenever the remote is there. One at a
 /// time: a second viewer reads the copy the first one keeps.
 #[cfg(feature = "view")]
 pub fn follow(remote: &Remote) {
@@ -519,7 +551,12 @@ pub fn follow(remote: &Remote) {
     // asked all day, and none takes it for an attack.
     let mut pause = 3;
     let path = remote.dir.join("lock");
-    while remote.dir.join("remote").is_file() && !STOP.load(Ordering::SeqCst) {
+    while !STOP.load(Ordering::SeqCst) {
+        // It was removed, and may be added again.
+        if !remote.dir.join("remote").is_file() {
+            nap(3);
+            continue;
+        }
         let lock = File::options().create(true).append(true).open(&path);
         let Some(lock) = lock.ok().filter(|lock| lock.try_lock().is_ok()) else {
             nap(3);
@@ -621,8 +658,11 @@ mod tests {
         let said = format!("now 1\nagent w1 1 on 0\nmail w1/new/{FILE} 1 1\nxend\n");
         let copy = remote.copy();
         let mut known = HashMap::new();
-        let taken = take(&mut said.as_bytes(), &remote, &copy, &mut known, &|| false);
+        let taken = take(&mut said.as_bytes(), &remote, &copy, &mut known, &|| true);
         assert!(taken.is_err() && !remote.dir.exists());
+        // Nor between the look whether it is there and the write.
+        let new = copy.mail.join("w1/new");
+        assert!(make(&remote.dir, Some(&new)).is_err() && !remote.dir.exists());
     }
 
     #[test]

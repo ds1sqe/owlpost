@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use super::{HELLO, LETTER, RECORD, by_letter, letter, line, paths};
@@ -88,6 +89,20 @@ fn agents(
     Ok(())
 }
 
+/// When a letter was written, and its text: from one handle, for its path
+/// may move meanwhile. `None` for what cannot be read or is too long.
+fn read(path: &Path) -> Option<(u64, Vec<u8>)> {
+    let mut file = File::open(path).ok()?;
+    let about = file.metadata().ok()?;
+    if !about.is_file() || about.len() > LETTER {
+        return None;
+    }
+    let at = about.modified().ok()?.duration_since(UNIX_EPOCH);
+    let mut text = Vec::new();
+    file.read_to_end(&mut text).ok()?;
+    Some((at.map_or(0, |at| at.as_secs()), text))
+}
+
 /// The letters that came, moved or went since the last look.
 pub fn mail(
     store: &Store,
@@ -116,19 +131,10 @@ pub fn mail(
             Some(was) if was == path => continue,
             Some(was) => writeln!(to, "move {was} {path}")?,
             None => {
-                // Read or removed since it was listed: the next look has
-                // it. One handle for all, for the path may move meanwhile.
-                let Ok(mut file) = File::open(store.mail.join(path)) else {
+                // Read or removed since it was listed: the next look has it.
+                let Some((at, text)) = read(&store.mail.join(path)) else {
                     continue;
                 };
-                let about = file.metadata()?;
-                if about.len() > LETTER {
-                    continue;
-                }
-                let at = about.modified()?.duration_since(UNIX_EPOCH);
-                let at = at.map_or(0, |at| at.as_secs());
-                let mut text = Vec::new();
-                file.read_to_end(&mut text)?;
                 writeln!(to, "mail {path} {at} {}", text.len())?;
                 to.write_all(&text)?;
             }
