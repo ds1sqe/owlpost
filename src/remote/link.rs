@@ -5,12 +5,17 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
+#[cfg(feature = "view")]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::thread::{self, JoinHandle};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use super::{HELLO, LETTER, RECORD, Remote, letter, line, paths};
+use super::{AGENTS, HELLO, LETTER, RECORD, Remote, letter, line, paths};
 use crate::error::{Error, Result};
 use crate::store::{Store, check_name, format_kv, kv, parse_kv};
 use crate::util;
@@ -37,6 +42,13 @@ impl Url {
         let rest = match text.strip_prefix("ssh://") {
             Some(rest) => rest,
             None if text.contains("://") => return Err(bad("kind of address")),
+            // `me@host:/a/root`, as scp and git have it.
+            None if text
+                .split_once('/')
+                .is_some_and(|(host, _)| host.ends_with(':')) =>
+            {
+                text
+            }
             None if text.contains('/') || text.starts_with('.') => {
                 let path = util::realpath_m(Path::new(text));
                 if !path.is_dir() {
@@ -51,6 +63,7 @@ impl Url {
             None => (rest, None),
         };
         let (host, port) = match host.split_once(':') {
+            Some((host, "")) if root.is_some() => (host, None),
             Some((host, port)) => (host, Some(port.parse().map_err(|_| bad("port"))?)),
             None => (host, None),
         };
@@ -114,12 +127,69 @@ impl Url {
     }
 }
 
+/// How long the far end may say nothing when it was asked, in seconds.
+const SILENCE: u64 = 20;
+/// Whether owl is about to end, and how many far ends still run.
+static STOP: AtomicBool = AtomicBool::new(false);
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+/// What the far end says, read on a thread of its own, so that waiting
+/// for it has an end.
+struct Pipe {
+    from: Receiver<Vec<u8>>,
+    /// What came and was not taken yet, from `at` on.
+    came: Vec<u8>,
+    at: usize,
+}
+
+impl Pipe {
+    fn new(mut from: ChildStdout) -> Pipe {
+        let (to, receiver) = mpsc::sync_channel(4);
+        thread::spawn(move || {
+            let mut part = vec![0; 64 << 10];
+            while let Ok(size @ 1..) = from.read(&mut part) {
+                if to.send(part[..size].to_vec()).is_err() {
+                    return;
+                }
+            }
+        });
+        Pipe {
+            from: receiver,
+            came: Vec::new(),
+            at: 0,
+        }
+    }
+}
+
+impl Read for Pipe {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let asked = Instant::now();
+        while self.at == self.came.len() {
+            match self.from.recv_timeout(Duration::from_millis(100)) {
+                Ok(came) => (self.came, self.at) = (came, 0),
+                Err(RecvTimeoutError::Disconnected) => return Ok(0),
+                Err(RecvTimeoutError::Timeout) if STOP.load(Ordering::SeqCst) => {
+                    return Err(io::Error::other("owl ends"));
+                }
+                Err(RecvTimeoutError::Timeout) if asked.elapsed().as_secs() >= SILENCE => {
+                    let said = format!("no answer for {SILENCE} s");
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, said));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        let size = (&self.came[self.at..]).read(into)?;
+        self.at += size;
+        Ok(size)
+    }
+}
+
 /// `owl serve` at work over there.
 pub struct Far {
     child: Child,
     /// `None` once it was closed.
     to: Option<BufWriter<ChildStdin>>,
-    from: BufReader<ChildStdout>,
+    from: BufReader<Pipe>,
     /// Whether it was told what the copy holds.
     said: bool,
     /// Each agent as the copy has it, so that only a change is written.
@@ -131,6 +201,7 @@ impl Drop for Far {
         self.to = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
+        LIVE.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -152,24 +223,32 @@ impl Far {
                 _ => format!("{name}: {e}"),
             })?;
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-        let (Some(to), Some(from), Some(errors)) = pipes else {
+        let (Some(to), Some(from), Some(pipe)) = pipes else {
             return Err(format!("{name}: no pipe to it"));
         };
         // Read to its end, or a talkative far end would stop on it.
-        let errors: JoinHandle<String> = thread::spawn(move || {
-            let mut said = Vec::new();
-            let mut errors = BufReader::new(errors);
-            let _ = (&mut errors).take(RECORD).read_to_end(&mut said);
-            let _ = io::copy(&mut errors, &mut io::sink());
-            String::from_utf8_lossy(&said).into_owned()
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        let said = Arc::clone(&errors);
+        let reader = thread::spawn(move || {
+            let mut pipe = pipe;
+            let mut part = [0; 4096];
+            while let Ok(size @ 1..) = pipe.read(&mut part) {
+                if let Ok(mut said) = said.lock()
+                    && said.len() < 64 << 10
+                {
+                    said.extend_from_slice(&part[..size]);
+                }
+            }
         });
+        LIVE.fetch_add(1, Ordering::SeqCst);
         let mut far = Far {
             child,
             to: Some(BufWriter::new(to)),
-            from: BufReader::new(from),
+            from: BufReader::new(Pipe::new(from)),
             said: false,
             agents: HashMap::new(),
         };
+        let mut silent = false;
         // What a shell prints when it starts may come before.
         for _ in 0..100 {
             match line(&mut far.from) {
@@ -180,17 +259,41 @@ impl Far {
                     ));
                 }
                 Ok(Some(_)) => {}
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                    silent = true;
+                    break;
+                }
+                Err(_) if STOP.load(Ordering::SeqCst) => return Err("owl ends".into()),
                 Ok(None) | Err(_) => break,
             }
         }
+        if silent {
+            return Err(format!("{name} did not answer within {SILENCE} s"));
+        }
         far.to = None;
+        // Its output has ended, so it is about to; its code says why.
+        for _ in 0..20 {
+            if !matches!(far.child.try_wait(), Ok(None)) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
         let _ = far.child.kill();
         let code = far.child.wait().ok().and_then(|status| status.code());
-        Err(explain(url, name, code, &errors.join().unwrap_or_default()))
+        // Something it left running may hold the pipe open.
+        for _ in 0..20 {
+            if reader.is_finished() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let said = errors.lock().map(|said| said.clone()).unwrap_or_default();
+        Err(explain(url, name, code, &String::from_utf8_lossy(&said)))
     }
 
     /// Ask what is new and bring the copy up to date.
-    pub fn look(&mut self, remote: &Remote) -> io::Result<()> {
+    /// `held` says whether the copy is still ours to write to.
+    pub fn look(&mut self, remote: &Remote, held: &dyn Fn() -> bool) -> io::Result<()> {
         let copy = remote.copy();
         let to = self.to.as_mut().ok_or_else(|| io::Error::other("closed"))?;
         if !self.said {
@@ -204,7 +307,7 @@ impl Far {
         }
         writeln!(to, "look")?;
         to.flush()?;
-        take(&mut self.from, remote, &copy, &mut self.agents)
+        take(&mut self.from, remote, &copy, &mut self.agents, held)
     }
 }
 
@@ -221,7 +324,11 @@ fn explain(url: &Url, name: &str, code: Option<i32>, said: &str) -> String {
         return format!("{name}: {last}");
     };
     let has = |part: &str| said.contains(part);
-    let help = if has("Host key verification failed") {
+    let help = if has("IDENTIFICATION HAS CHANGED") {
+        format!(
+            "its host key has CHANGED: another machine may be posing as it. `ssh {host}` says more; do not go on until you know why"
+        )
+    } else if has("Host key verification failed") {
         format!("its host key is not known here: run `ssh {host}` once and accept it")
     } else if has("Permission denied") {
         format!(
@@ -260,6 +367,7 @@ fn take(
     remote: &Remote,
     copy: &Store,
     known: &mut HashMap<String, (u64, bool, String)>,
+    held: &dyn Fn() -> bool,
 ) -> io::Result<()> {
     let mut ahead = 0i64;
     let mut there: HashSet<String> = HashSet::new();
@@ -267,6 +375,9 @@ fn take(
     let seen = || File::create(remote.dir.join("seen")).map(drop);
     loop {
         let said = line(from)?.ok_or_else(|| io::Error::other("the connection ended"))?;
+        if !held() {
+            return Err(io::Error::other("the remote was removed"));
+        }
         let words: Vec<&str> = said.split(' ').collect();
         let number = |text: &str| text.parse::<u64>().map_err(|_| wrong("a number", text));
         match words[..] {
@@ -285,6 +396,9 @@ fn take(
                 let record = record_of(&String::from_utf8_lossy(&record));
                 agent(copy, name, (beat, listens == "on", record), ahead, known)?;
                 there.insert(name.to_string());
+                if there.len() > AGENTS {
+                    return Err(wrong("more agents than", &AGENTS.to_string()));
+                }
             }
             ["move", was, is] if letter(was).is_some() && letter(was) == letter(is) => {
                 let is = copy.mail.join(is);
@@ -376,6 +490,27 @@ fn agent(
     Ok(())
 }
 
+/// Wait, unless owl is about to end.
+#[cfg(feature = "view")]
+fn nap(secs: u64) {
+    let until = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < until && !STOP.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// End every far end, and wait for that, though not for long.
+#[cfg(feature = "view")]
+pub fn stop() {
+    STOP.store(true, Ordering::SeqCst);
+    for _ in 0..40 {
+        if LIVE.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// Keep the copy up to date as long as the remote is there. One at a
 /// time: a second viewer reads the copy the first one keeps.
 #[cfg(feature = "view")]
@@ -383,40 +518,39 @@ pub fn follow(remote: &Remote) {
     // It waits longer each time in vain: a machine that is off is not
     // asked all day, and none takes it for an attack.
     let mut pause = 3;
-    let there = || remote.dir.join("remote").is_file();
-    while there() {
-        let lock = File::options()
-            .create(true)
-            .append(true)
-            .open(remote.dir.join("lock"));
-        if let Ok(lock) = lock
-            && lock.try_lock().is_ok()
-        {
-            let why = match remote.url().map_err(|e| e.to_string()) {
-                Ok(url) => Far::open(&url, &remote.name).and_then(|mut far| {
-                    loop {
-                        if !there() {
-                            return Ok(());
-                        }
-                        far.look(remote)
-                            .map_err(|e| format!("{}: {e}", remote.name))?;
-                        let _ = fs::remove_file(remote.dir.join("error"));
-                        pause = 3;
-                        util::sleep(1);
-                    }
-                }),
-                Err(why) => Err(why),
-            };
-            if let Err(why) = why
-                && there()
-            {
-                let _ = fs::write(remote.dir.join("error"), why + "\n");
-                util::sleep(pause);
-                pause = (pause * 2).min(60);
-                continue;
+    let path = remote.dir.join("lock");
+    while remote.dir.join("remote").is_file() && !STOP.load(Ordering::SeqCst) {
+        let lock = File::options().create(true).append(true).open(&path);
+        let Some(lock) = lock.ok().filter(|lock| lock.try_lock().is_ok()) else {
+            nap(3);
+            continue;
+        };
+        // Not when the remote was removed, nor when it was added again:
+        // then the lock there is another file.
+        let held = || match (lock.metadata(), fs::metadata(&path)) {
+            (Ok(ours), Ok(there)) => ours.ino() == there.ino(),
+            _ => false,
+        };
+        let mut keep = || -> std::result::Result<(), String> {
+            let url = remote.url().map_err(|e| e.to_string())?;
+            let mut far = Far::open(&url, &remote.name)?;
+            while held() && !STOP.load(Ordering::SeqCst) {
+                far.look(remote, &held)
+                    .map_err(|e| format!("{}: {e}", remote.name))?;
+                let _ = fs::remove_file(remote.dir.join("error"));
+                pause = 3;
+                nap(1);
             }
+            Ok(())
+        };
+        if let Err(why) = keep()
+            && held()
+            && !STOP.load(Ordering::SeqCst)
+        {
+            let _ = fs::write(remote.dir.join("error"), why + "\n");
+            nap(pause);
+            pause = (pause * 2).min(60);
         }
-        util::sleep(3);
     }
 }
 
@@ -437,7 +571,13 @@ mod tests {
 
     fn told(remote: &Remote, said: &str) -> io::Result<()> {
         let mut known = HashMap::new();
-        take(&mut said.as_bytes(), remote, &remote.copy(), &mut known)
+        take(
+            &mut said.as_bytes(),
+            remote,
+            &remote.copy(),
+            &mut known,
+            &|| true,
+        )
     }
 
     #[test]
@@ -475,6 +615,17 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_was_removed_is_not_made_again() {
+        let remote = remote();
+        fs::remove_dir(&remote.dir).unwrap();
+        let said = format!("now 1\nagent w1 1 on 0\nmail w1/new/{FILE} 1 1\nxend\n");
+        let copy = remote.copy();
+        let mut known = HashMap::new();
+        let taken = take(&mut said.as_bytes(), &remote, &copy, &mut known, &|| false);
+        assert!(taken.is_err() && !remote.dir.exists());
+    }
+
+    #[test]
     fn a_cut_anywhere_loses_nothing_and_doubles_nothing() {
         let (far, near) = (remote(), remote());
         let store = far.copy();
@@ -497,7 +648,7 @@ mod tests {
             said.extend(b"end\n");
             said
         };
-        let take = |said: &[u8]| take(&mut &said[..], &near, &copy, &mut HashMap::new());
+        let take = |said: &[u8]| take(&mut &said[..], &near, &copy, &mut HashMap::new(), &|| true);
         for cut in 0..answer().len() {
             let _ = fs::remove_dir_all(&copy.mail);
             assert!(take(&answer()[..cut]).is_err(), "{cut}");
@@ -546,6 +697,7 @@ mod tests {
         let text = |url: &str| Url::parse("box", Some(url)).map(|url| url.text());
         assert_eq!(Url::parse("box", None).unwrap().text(), "ssh://box");
         assert_eq!(text("me@host").unwrap(), "ssh://me@host");
+        assert_eq!(text("me@host:/srv/owl").unwrap(), "ssh://me@host/srv/owl");
         for same in ["ssh://me@host:2222", "ssh://host/srv/owl", "/"] {
             assert_eq!(text(same).unwrap(), same);
         }

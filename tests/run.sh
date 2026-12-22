@@ -709,6 +709,9 @@ case \$2 in
   newhost) echo "Host key verification failed." >&2; exit 255;;
   nowhere) echo "ssh: Could not resolve hostname nowhere: Name or service not known" >&2; exit 255;;
   noowl) echo "sh: 1: exec: owl: not found" >&2; exit 127;;
+  changed) echo "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @" >&2; echo "Host key verification failed." >&2; exit 255;;
+  noise) sleep 30 >&- & echo "sh: 1: exec: owl: not found" >&2; exit 127;;
+  mute) echo "owl serve 1 0.8.0"; echo \$\$ > "$T/ssh/mute"; exec sleep 60;;
   oldowl) echo "owl: unknown command: serve" >&2; exit 2;;
 esac
 [ -e "$T/ssh/down" ] && { echo "ssh: connect to host box port 22: Connection refused" >&2; exit 255; }
@@ -724,13 +727,16 @@ A add bob cwd="$T/boxrepo"; A add bob-w1 lead=bob
 bq=$(owl bob send bob-w1 question --task ship -m "Is it built?" --no-wake)
 OWL_ROOT=$T/nearroot A add home
 OWL_ROOT=$T/nearroot owl home send home -m "Milk and eggs." --no-wake >/dev/null
+# A far end that says hello and nothing more: it is waited for beside the
+# other checks.
+(near remote add mute > "$T/ssh/mute.out" 2>&1; echo "exit $?" >> "$T/ssh/mute.out") & mute=$!
 first=$(snap)
 out=$(near remote add box 2>&1); rc=$?
 check "a remote is added by its name alone, and its mail is copied" '[ $rc -eq 0 ] && grep -q "^added box (ssh://box): 2 agents, 1 messages" <<<"$out" && near remote ls | grep -q "^box  ssh://box  2 agents, 1 messages, [0-9]*s ago"'
 check "the far store is as it was, and the copy is for its owner alone" '[ "$(snap)" = "$first" ] && [ "$(stat -c %a "$T/nearroot/state/remotes/box")" = 700 ]'
 check "ssh never stops to ask" 'grep -q "BatchMode=yes.* -- box " "$T/ssh/asked"'
 said() { local out rc; out=$(near remote add "$1" 2>&1); rc=$?; [ $rc -eq 1 ] && grep -q -- "$2" <<<"$out" && [ ! -e "$T/nearroot/state/remotes/$1" ]; }
-check "what keeps a remote from working is said with what helps, and nothing stays" 'said nokey "ssh-copy-id nokey" && said newhost "run .ssh newhost. once" && said nowhere "give the address" && said noowl "cargo install owlpost" && said oldowl "older than 0.8.0"'
+check "what keeps a remote from working is said with what helps, and nothing stays" 'said nokey "ssh-copy-id nokey" && said newhost "run .ssh newhost. once" && said nowhere "give the address" && said noowl "cargo install owlpost" && said oldowl "older than 0.8.0" && said changed "has CHANGED" && said noise "cargo install owlpost"'
 near remote add box >/dev/null 2>&1; rc=$?; near remote add x -- -oProxyCommand=x >/dev/null 2>&1; rc2=$?; near remote add x 'ssh://a;b' >/dev/null 2>&1; rc3=$?; near remote rm x >/dev/null 2>&1; rc4=$?
 check "a name that is taken, an address that is none and an unknown remote exit 2" '[ "$rc$rc2$rc3$rc4" = 2222 ]'
 check "both words are no agent names, and remote has its page" '! A add remote 2>/dev/null && ! A add serve 2>/dev/null && owl help remote | grep -q "^usage: owl remote add" && owl help | grep -q "^  remote "'
@@ -742,9 +748,12 @@ rquit() { tmux send-keys -t "=$rs:" q; for _ in $(seq 20); do tmux has-session -
 rview; rshows "│box: boxrepo"; shot=$(rscreen)
 check "view shows the rooms of a remote with those of this machine" 'grep -q "3 agents  2 messages  2 unread" <<<"$shot" && grep -q "│box: boxrepo" <<<"$shot" && grep -q "  ship " <<<"$shot" && grep -q "│no repository" <<<"$shot"'
 owl bob-w1 inbox >/dev/null; owl bob-w1 reply "$bq" -m "Built and green." --no-wake >/dev/null
-rshows "Built and green"; t0=$SECONDS
+t0=$(date +%s%N); rshows "Built and green"; t1=$(date +%s%N)
+check "and within 3 seconds" '[ $(((t1 - t0) / 1000000)) -lt 3500 ]'
 check "mail that is written there appears here, under names of its own" 'rscreen | grep -q "box/bob-w1.*Built and green" && rscreen | grep -q "3 messages"'
-far=$(snap)
+# Two looks and more, and the far store is as it was.
+far=$(snap); sleep 2.5
+check "a viewer that follows a remote changes nothing there" '[ "$(snap)" = "$far" ]'
 # The connection is cut, and there is none for a while; meanwhile a letter
 # is written there and another is read.
 touch "$T/ssh/down"; kill "$(cat "$T/ssh/pid")"
@@ -759,17 +768,25 @@ check "view box is box alone" 'grep -q "2 agents  3 messages" <<<"$shot" && ! gr
 rview --local; rshows "Milk and eggs"; shot=$(rscreen); rquit
 check "view --local is this machine alone" 'grep -q "1 agents  1 messages" <<<"$shot"'
 # A far end that takes the call and never says a word.
-mv "$T/ssh/ssh" "$T/ssh/ssh.real"; printf '#!/bin/sh\nexec sleep 60\n' > "$T/ssh/ssh"; chmod +x "$T/ssh/ssh"
+mv "$T/ssh/ssh" "$T/ssh/ssh.real"; printf '#!/bin/sh\necho $$ > "%s"\nexec sleep 60\n' "$T/ssh/hung" > "$T/ssh/ssh"; chmod +x "$T/ssh/ssh"
 t0=$(date +%s%N); rview; for _ in $(seq 40); do rscreen | grep -q "Ship it then" && break; sleep 0.05; done; t1=$(date +%s%N)
-tmux send-keys -t "=$rs:" a; rquit; ok1=$?
-check "one that says nothing keeps nobody waiting" '[ $(((t1 - t0) / 1000000)) -lt 2000 ] && [ $ok1 -eq 0 ]'
+tmux send-keys -t "=$rs:" o; rshows " Online "; ok2=$?; t2=$(date +%s%N); rquit; ok1=$?
+check "one that says nothing keeps nobody waiting" '[ $(((t1 - t0) / 1000000)) -lt 2000 ] && [ $ok2 -eq 0 ] && [ $(((t2 - t1) / 1000000)) -lt 2000 ] && [ $ok1 -eq 0 ]'
+check "and its ssh ends with the viewer" '[ -s "$T/ssh/hung" ] && ! kill -0 "$(cat "$T/ssh/hung")" 2>/dev/null'
 mv "$T/ssh/ssh.real" "$T/ssh/ssh"
 # A name that is a path here, and a root of this machine.
 out=$(near remote add other "$T/farroot" 2>&1); n=$(find "$OWL_ROOT/mail" -type f | wc -l | tr -d " ")
 check "another root of this machine is a remote too" 'grep -q "^added other ($T/farroot): 2 agents, $n messages" <<<"$out"'
+# One is removed while a viewer follows it; another was cut off half-way.
+rview; rshows "Ship it then"; sleep 1
+mkdir -p "$T/nearroot/state/remotes/.cut/mail"; : > "$T/nearroot/state/remotes/.cut/lock"
+wait "$mute"
+check "one that says hello and no more is given up, and its ssh with it" 'grep -q "^owl remote: mute: no answer for 20 s" "$T/ssh/mute.out" && grep -q "^exit 1" "$T/ssh/mute.out" && ! kill -0 "$(cat "$T/ssh/mute")" 2>/dev/null'
 near remote rm box >/dev/null; near remote rm other >/dev/null
-check "rm leaves nothing of a remote" '[ -z "$(ls -A "$T/nearroot/state/remotes")" ] && near remote ls | grep -q "^no remotes"'
+sleep 2
+check "rm leaves nothing of a remote, also under a viewer" '[ -z "$(ls -A "$T/nearroot/state/remotes")" ] && near remote ls | grep -q "^no remotes"'
 near remote add ../x >/dev/null 2>&1; rc=$?
+rquit
 check "a remote's name is no path" '[ $rc -eq 2 ]'
 
 # Lanes, with a stand-in for the Codex CLI: an optional trust dialog, the

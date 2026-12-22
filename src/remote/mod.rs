@@ -25,9 +25,8 @@ use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, Read};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
-use std::sync::mpsc;
+#[cfg(feature = "view")]
 use std::thread;
-use std::time::Duration;
 
 use crate::cli::{Args, Ctx};
 use crate::error::{Error, Result};
@@ -57,18 +56,20 @@ woken. Both machines need owl 0.8.0.
   rm <name>            forget one, with the copy of its mail
 
   <url>   left out: `ssh <name>`, as your ~/.ssh/config has it
-          me@host, ssh://me@host:2222, ssh://host/a/root    through ssh
+          me@host, me@host:/a/root, ssh://me@host:2222/a/root    through ssh
           /a/root                                 another root on this machine
 
 ssh must get in without asking for a password: owl never stops to ask.
 
 What is copied is all mail and the state of each agent. The copy lies in
 remotes/<name>/ in the state folder (`owl help files`), for you alone. It is
-brought up to date while `owl view` runs.
+brought up to date while `owl view` runs. A message over 32 MB is left out.
 
 The far end is `owl serve`, which ssh starts and which only reads. To let a key
 do nothing else, write before it in ~/.ssh/authorized_keys over there:
   command=\"~/.cargo/bin/owl serve\",restrict
+Such a key gets that store whatever root the <url> names; for another one,
+write `owl --root /a/root serve` there.
 
 Examples:
   owl remote add box
@@ -81,7 +82,9 @@ const HELLO: &str = "owl serve 1 ";
 /// The longest line, letter and record taken from the far end.
 const LINE: u64 = 8 << 10;
 const LETTER: u64 = 32 << 20;
-const RECORD: u64 = 64 << 10;
+const RECORD: u64 = 4 << 10;
+/// The most agents.
+const AGENTS: usize = 10_000;
 
 /// `owl remote ...` and `owl serve`: `argv` starts with the subcommand.
 /// Reports its own errors and returns the exit code.
@@ -106,6 +109,9 @@ fn command(argv: &[String]) -> Result<()> {
     }
     let args = Args::parse(argv, &[], &[])?;
     let store = Ctx::new(&args).store;
+    if args.pos.first().is_some_and(|word| word != "serve") {
+        sweep(&store);
+    }
     match args.pos(0, "a remote command: add, ls or rm")? {
         "serve" => {
             args.at_most(1)?;
@@ -164,6 +170,12 @@ pub fn follow(store: &Store, one: Option<&str>) -> Result<Vec<(String, Store)>> 
     Ok(copies)
 }
 
+/// End what `follow` started, so that no ssh stays behind.
+#[cfg(feature = "view")]
+pub fn stop() {
+    link::stop();
+}
+
 /// How long the remote of a copy has not answered, in seconds; `None`
 /// when it does, or when it was forgotten.
 #[cfg(feature = "view")]
@@ -182,6 +194,7 @@ fn all(store: &Store) -> Vec<Remote> {
         .flatten()
         .filter(|entry| entry.path().join("remote").is_file())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| check_name("remote", name).is_ok())
         .collect();
     names.sort();
     let remote = |name: String| Remote {
@@ -213,18 +226,25 @@ impl Remote {
         Url::parse(&self.name, Some(kv(&record, "url")))
     }
 
-    /// The address goes first: a viewer that follows the remote sees that
-    /// and lets go of the copy.
+    /// It is moved out of the way first: a viewer that is writing to it
+    /// finds it gone and stops, and nothing is added to what is deleted.
     fn remove(&self) -> Result<()> {
-        let lock = File::create(self.dir.join("lock"))?;
-        fs::remove_file(self.dir.join("remote"))?;
-        for _ in 0..30 {
-            if lock.try_lock().is_ok() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
+        let away = self.dir.with_file_name(format!(".{}", util::uuid()?));
+        fs::rename(&self.dir, &away)?;
+        Ok(fs::remove_dir_all(away)?)
+    }
+}
+
+/// Delete what an `add` or `rm` that was cut off left. One that is at
+/// work holds the lock.
+fn sweep(store: &Store) {
+    let left = fs::read_dir(store.state.join("remotes"));
+    for entry in left.into_iter().flatten().flatten() {
+        let hidden = entry.file_name().to_string_lossy().starts_with('.');
+        let lock = File::open(entry.path().join("lock"));
+        if hidden && lock.is_ok_and(|lock| lock.try_lock().is_ok()) {
+            let _ = fs::remove_dir_all(entry.path());
         }
-        Ok(fs::remove_dir_all(&self.dir)?)
     }
 }
 
@@ -238,34 +258,27 @@ fn add(store: &Store, name: &str, url: Option<&str>) -> Result<()> {
         )));
     }
     let url = Url::parse(name, url)?;
-    // ssh gives up by itself where nothing answers. A shell over there
-    // that never comes to owl does not.
-    let (tx, rx) = mpsc::channel();
-    let (to, called) = (url.clone(), name.to_string());
-    thread::spawn(move || {
-        let _ = tx.send(Far::open(&to, &called));
-    });
-    let mut far = rx
-        .recv_timeout(Duration::from_secs(20))
-        .map_err(|_| Error::Failed(format!("{name} did not answer within 20 s")))?
-        .map_err(Error::Failed)?;
-    let remote = Remote {
+    let mut far = Far::open(&url, name).map_err(Error::Failed)?;
+    let remotes = store.state.join("remotes");
+    store.make_dir(&remotes)?;
+    // Beside its place until the copy is whole.
+    let mut remote = Remote {
         name: name.to_string(),
-        dir: store.state.join("remotes").join(name),
+        dir: remotes.join(format!(".{}", util::uuid()?)),
     };
-    store.make_dir(&store.state.join("remotes"))?;
-    // What an add that was cut off left behind goes first.
-    if remote.dir.exists() {
-        fs::remove_dir_all(&remote.dir)?;
-    }
     DirBuilder::new().mode(0o700).create(&remote.dir)?;
+    let lock = File::create(remote.dir.join("lock"))?;
+    lock.lock()?;
+    let place = remotes.join(name);
     let copied = far
-        .look(&remote)
-        .and_then(|()| fs::write(remote.dir.join("remote"), format!("url: {}\n", url.text())));
+        .look(&remote, &|| true)
+        .and_then(|()| fs::write(remote.dir.join("remote"), format!("url: {}\n", url.text())))
+        .and_then(|()| fs::rename(&remote.dir, &place));
     if let Err(e) = copied {
         let _ = fs::remove_dir_all(&remote.dir);
         return Err(Error::Failed(format!("{name}: {e}")));
     }
+    remote.dir = place;
     let copy = remote.copy();
     out!(
         "added {name} ({}): {} agents, {} messages. `owl view` shows them.",
@@ -282,7 +295,8 @@ fn ls(store: &Store) {
         out!("no remotes (owl remote add <name>)");
     }
     for remote in remotes {
-        let url = remote.url().map(|url| url.text()).unwrap_or_default();
+        let record = read_kv(&remote.dir.join("remote"));
+        let url = kv(&record, "url");
         let copy = remote.copy();
         let ago = util::now().saturating_sub(util::mtime_secs(&remote.dir.join("seen")));
         out!(
@@ -309,9 +323,7 @@ fn line(input: &mut impl BufRead) -> io::Result<Option<String>> {
     if line.pop() != Some(b'\n') {
         return Err(io::Error::other("a line that does not end"));
     }
-    String::from_utf8(line)
-        .map(Some)
-        .map_err(|_| io::Error::other("a line that is no text"))
+    Ok(Some(String::from_utf8_lossy(&line).into_owned()))
 }
 
 /// The path of a letter below the mail folder, taken apart:

@@ -186,6 +186,7 @@ fn command(argv: &[String]) -> Result<()> {
     let watched = watch(&mut terminal, sources, &ended);
     let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
+    crate::remote::stop();
     watched
 }
 

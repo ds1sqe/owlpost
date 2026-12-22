@@ -2,10 +2,11 @@
 //! what is new in this store. It only reads.
 
 use std::collections::HashMap;
-use std::fs;
-use std::io::{self, BufReader, BufWriter, Write};
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::time::UNIX_EPOCH;
 
-use super::{HELLO, LETTER, by_letter, letter, line, paths};
+use super::{HELLO, LETTER, RECORD, by_letter, letter, line, paths};
 use crate::cli::repository;
 use crate::error::{Error, Result};
 use crate::store::{Store, check_name, kv};
@@ -33,7 +34,10 @@ pub fn run(store: &Store) -> Result<()> {
                     folders.clear();
                 }
                 looks += 1;
+                // At once: what comes next takes time, and the near end
+                // would take that for a difference of the clocks.
                 writeln!(to, "now {}", util::now())?;
+                to.flush()?;
                 agents(store, &mut folders, &mut to)?;
                 mail(store, &mut told, &mut to)?;
                 writeln!(to, "end")?;
@@ -61,13 +65,21 @@ fn agents(
         }
         let record = store.record(&name);
         let cwd = kv(&record, "cwd").to_string();
+        let asked = folders.len();
         let repo = folders
             .entry(cwd)
             .or_insert_with_key(|cwd| repository(cwd))
             .clone();
+        // git may be slow, and the near end does not wait for ever.
+        if folders.len() > asked {
+            to.flush()?;
+        }
         let mut said = format!("repo: {}\n", repo.unwrap_or_default());
         for key in ["state", "lead", "notify"] {
             said += &format!("{key}: {}\n", kv(&record, key));
+        }
+        if said.len() as u64 > RECORD {
+            continue;
         }
         let listens = if store.listening(&name) { "on" } else { "off" };
         let beat = store.last_beat(&name);
@@ -104,13 +116,21 @@ pub fn mail(
             Some(was) if was == path => continue,
             Some(was) => writeln!(to, "move {was} {path}")?,
             None => {
-                let file = store.mail.join(path);
-                // Read or removed since it was listed: the next look has it.
-                let Ok(text) = fs::read(&file) else { continue };
-                if text.len() as u64 <= LETTER {
-                    writeln!(to, "mail {path} {} {}", util::mtime_secs(&file), text.len())?;
-                    to.write_all(&text)?;
+                // Read or removed since it was listed: the next look has
+                // it. One handle for all, for the path may move meanwhile.
+                let Ok(mut file) = File::open(store.mail.join(path)) else {
+                    continue;
+                };
+                let about = file.metadata()?;
+                if about.len() > LETTER {
+                    continue;
                 }
+                let at = about.modified()?.duration_since(UNIX_EPOCH);
+                let at = at.map_or(0, |at| at.as_secs());
+                let mut text = Vec::new();
+                file.read_to_end(&mut text)?;
+                writeln!(to, "mail {path} {at} {}", text.len())?;
+                to.write_all(&text)?;
             }
         }
         told.insert(key, path.clone());

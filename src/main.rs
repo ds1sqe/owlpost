@@ -73,6 +73,8 @@ mod remote {
     #[cfg(feature = "view")]
     pub use copies as follow;
     #[cfg(feature = "view")]
+    pub fn stop() {}
+    #[cfg(feature = "view")]
     pub fn away(_: &Store) -> Option<u64> {
         None
     }
