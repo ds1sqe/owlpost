@@ -41,6 +41,17 @@ pub type Place = (String, usize);
 /// terminal's own size gives.
 pub type Sizes = [Option<u16>; 3];
 
+/// Which rooms are listed.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Filter {
+    /// Those where something goes on: see `Room::quiet`.
+    #[default]
+    Recent,
+    /// Those where two are online, and of their people only these.
+    Online,
+    All,
+}
+
 /// One of the open room's people, as the store knows it now.
 pub struct Person {
     pub name: String,
@@ -66,6 +77,7 @@ pub struct Scene<'a> {
     /// Those that are listed, by their place in `rooms`. The others are
     /// quiet.
     pub shown: &'a [usize],
+    pub filter: Filter,
     /// The room that is open: its place in `rooms`.
     pub open: usize,
     pub people: &'a [Person],
@@ -778,7 +790,7 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
     // No wider than the 80 columns a terminal starts with.
     frame.render_widget(
         Paragraph::new(
-            "q quit  ↑↓/click room  tab repo  a all  PgUp/Dn scroll  f replies  <>-+[] size",
+            "q quit  ↑↓ room  tab repo  o online  a all  PgUp/Dn  f replies  <>-+[] size",
         )
         .style(dim()),
         keys,
@@ -823,15 +835,21 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
         panes: [rooms, people, open, latest],
         ..Drawn::default()
     };
-    let title = match scene.rooms.len() - scene.shown.len() {
-        0 => format!(" Rooms {} ", scene.shown.len()),
-        quiet => format!(" Rooms {}, {quiet} quiet (a) ", scene.shown.len()),
+    let (listed, left) = (scene.shown.len(), scene.rooms.len() - scene.shown.len());
+    let title = match (scene.filter, left) {
+        (Filter::Online, _) => format!(" Online {listed}, {left} not (o) "),
+        (_, 0) => format!(" Rooms {listed} "),
+        _ => format!(" Rooms {listed}, {left} quiet (a) "),
     };
     pane(frame, rooms, title, rows);
 
     let space = inner(people);
     let rows = people_rows(scene, space.width as usize, space.height as usize);
-    pane(frame, people, " People ".to_string(), rows);
+    let title = match scene.filter {
+        Filter::Online => " People online ",
+        _ => " People ",
+    };
+    pane(frame, people, title.to_string(), rows);
 
     let space = inner(latest);
     let (rows, stands_for) = latest_rows(scene, space.width as usize, space.height as usize);
@@ -1096,6 +1114,7 @@ mod tests {
             posts,
             rooms,
             shown: Vec::leak((0..rooms.len()).collect()),
+            filter: Filter::Recent,
             open,
             people,
             opened: Box::leak(Box::new(all_open(posts))),
@@ -1138,7 +1157,7 @@ mod tests {
             "── 2026-12-21 ──",
             // The newest mail of all rooms, below.
             "atlas # general  atlas-master  rebase: master moved",
-            "q quit  ↑↓/click room",
+            "q quit  ↑↓ room",
         ] {
             assert!(screen.contains(part), "no {part:?} in:\n{screen}");
         }
@@ -1389,6 +1408,14 @@ mod tests {
             "{screen:#?}"
         );
         assert!(screen.iter().all(|row| !row.starts_with("│  general")));
+        scene.filter = Filter::Online;
+        let online = text(&paint(&scene, 120, 42).0);
+        assert!(online[1].starts_with("┌ Online 2, 1 not (o) ─"));
+        assert!(
+            online
+                .iter()
+                .any(|row| row.starts_with("┌ People online ─"))
+        );
         // A click finds the room of its row, and the latest mail still
         // names a room that is not listed.
         let row = screen.iter().position(|row| row.starts_with("│  port"));
@@ -1425,6 +1452,7 @@ mod tests {
             posts: &[],
             rooms: &[],
             shown: &[],
+            filter: Filter::Recent,
             people: &[],
             ..scene
         };

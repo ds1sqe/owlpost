@@ -665,20 +665,26 @@ A set atlas-w1 state=stopped; A set passer state=stopped; shows "1 quiet"; shot=
 check "a quiet room is counted, not listed" 'grep -q "Rooms 1, 1 quiet (a)" <<<"$shot" && ! grep -q "│  login " <<<"$shot"'
 tmux send-keys -t "=$vs:" a; shows "│  login "; shot=$(screen)
 check "a lists the quiet rooms too" 'grep -q "Rooms 2 " <<<"$shot" && grep -q "│  login " <<<"$shot"'
+# Two of the login room listen; the third of its people never did.
 A set atlas-w1 state=; A set passer state=
+touch "$OWL_ROOT/state/agents/atlas-lead/watch" "$OWL_ROOT/state/agents/atlas-w1/watch"
+tmux send-keys -t "=$vs:" o; shows "Online 2, 0 not (o)"; tmux send-keys -t "=$vs:" Down; shows "Online 1, 1 not (o)"; shot=$(screen)
+check "o lists the rooms where two are online, and only who is" 'grep -q "Online 1, 1 not (o)" <<<"$shot" && grep -q "▸ login" <<<"$shot" && grep -qE "^│[○●] atlas-w1" <<<"$shot" && ! grep -qE "^│[○●] passer" <<<"$shot"'
+tmux send-keys -t "=$vs:" o; shows "┌ People ─"
+check "and o again lists as before" 'screen | grep -q "┌ Rooms [12]"'
 tmux send-keys -t "=$vs:" q
 for _ in $(seq 10); do tmux has-session -t "=$vs" 2>/dev/null || break; sleep 0.5; done
 check "q ends the viewer" '! tmux has-session -t "=$vs" 2>/dev/null'
 # Told to end, it gives the terminal back: the pane is kept to be asked.
 for signal in TERM INT; do
-  view on; shows "▸ login"
+  view on; shows "▸ general"
   kill -$signal "$(tmux display -p -t "=$vs:" '#{pane_pid}')"
   for _ in $(seq 10); do [ "$(tmux display -p -t "=$vs:" '#{pane_dead}')" = 1 ] && break; sleep 0.5; done
   check "ended by SIG$signal, it leaves its screen and gives the mouse back" '[ "$(tmux display -p -t "=$vs:" "#{pane_dead} #{alternate_on} #{mouse_any_flag}")" = "1 0 0" ]'
   tmux kill-session -t "=$vs"
 done
 # Its terminal closed under it, it ends: it does not go on waiting for keys.
-view off; shows "▸ login"; vp=$(tmux display -p -t "=$vs:" '#{pane_pid}')
+view off; shows "▸ general"; vp=$(tmux display -p -t "=$vs:" '#{pane_pid}')
 tmux kill-session -t "=$vs"
 for _ in $(seq 10); do kill -0 "$vp" 2>/dev/null || break; sleep 0.5; done
 check "when its terminal goes away, so does the viewer" '[ -n "$vp" ] && ! kill -0 "$vp" 2>/dev/null'

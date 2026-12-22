@@ -349,9 +349,14 @@ impl Room {
     /// Whether nothing goes on in the room: no mail for a day, and not
     /// two of its people are `here` to write to each other.
     pub fn quiet(&self, posts: &[Post], here: &HashSet<String>, now: u64) -> bool {
-        let people = || self.people(posts).into_iter();
-        now.saturating_sub(self.last) > 86_400
-            && people().filter(|name| here.contains(name)).count() < 2
+        now.saturating_sub(self.last) > 86_400 && !self.two(posts, here)
+    }
+
+    /// Whether two of its people are in `here`. One is not enough: a lead
+    /// is in all its rooms.
+    pub fn two(&self, posts: &[Post], here: &HashSet<String>) -> bool {
+        let people = self.people(posts).into_iter();
+        people.filter(|name| here.contains(name)).count() >= 2
     }
 
     /// Everyone who wrote in the room or was written to, in the order

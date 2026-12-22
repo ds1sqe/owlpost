@@ -30,7 +30,7 @@ use crate::help::{Command, page};
 use crate::store::{self, Store};
 use crate::{out, util};
 use rooms::{Agent, Mail, Places, Room};
-use ui::{Drawn, Edge, Person, Place, Scene, Sizes};
+use ui::{Drawn, Edge, Filter, Person, Place, Scene, Sizes};
 
 /// What the mail's front page says about the viewer.
 pub const ABOUT: &str = "\
@@ -62,13 +62,16 @@ listened. Those that are gone (`owl help ls`) come last. Below the open room
 runs the newest mail, whatever its room.
 
 A quiet room is counted, not listed: one that had no mail for a day, unless
-two of its people are here. `a` lists all rooms.
+two of its people are here. `a` lists all rooms. `o` lists only the rooms
+where two are online, and of their people only these. Online is who `owl ls`
+lists and has listened within the hour, or is woken by the lanes.
 
 It only reads. Nothing is marked read, and no agent is woken.
 
   ↑ ↓ (k j)          the room above, below
   tab, shift-tab     the next repository, the one before
-  a                  list the quiet rooms too, or leave them out again
+  o                  only who is online, or as before
+  a                  the quiet rooms too, or as before
   PgUp PgDn          scroll the open room
   Home End           its start, its end
   f                  unfold all its answers, or fold them
@@ -268,9 +271,12 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
     let mut mail = Mail::default();
     let mut folders = HashMap::new();
     let (mut known, mut rooms): (Vec<Agent>, Vec<Room>) = (Vec::new(), Vec::new());
-    // Who is here, as `owl ls` has it, and for each room whether it is
-    // quiet. Those are listed only with `all`.
-    let (mut here, mut quiet, mut all) = (HashSet::new(), Vec::new(), false);
+    // Who is here, as `owl ls` has it, and who of them is online: one that
+    // never listened is not. Then for each room whether each filter lists
+    // it: `Recent`, `Online`.
+    let (mut here, mut online) = (HashSet::new(), HashSet::new());
+    let mut lists: Vec<(bool, bool)> = Vec::new();
+    let mut filter = Filter::default();
     let mut shown: Vec<usize> = Vec::new();
     let (mut looked, mut looks) = (None::<Instant>, 0u64);
     // The open room, by what it is: the list moves as mail comes in.
@@ -311,10 +317,18 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                 .map(|agent| agent.name.clone())
                 .filter(|name| !crate::gone(store, name))
                 .collect();
-            let now = util::now();
-            quiet = rooms
+            online = here
                 .iter()
-                .map(|room| room.quiet(&mail.posts, &here, now))
+                .filter(|name| crate::unseen(store, name) != Some(None))
+                .cloned()
+                .collect();
+            let now = util::now();
+            lists = rooms
+                .iter()
+                .map(|room| {
+                    let recent = !room.quiet(&mail.posts, &here, now);
+                    (recent, room.two(&mail.posts, &online))
+                })
                 .collect();
             // The clock and the ages have moved on in any case.
             stale = true;
@@ -336,9 +350,17 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                     0
                 }
             };
-            // The open room is listed, quiet or not.
+            // The open room is listed in any case.
             shown = (0..rooms.len())
-                .filter(|index| all || *index == at || !quiet[*index])
+                .filter(|index| {
+                    let (recent, online) = lists[*index];
+                    *index == at
+                        || match filter {
+                            Filter::Recent => recent,
+                            Filter::Online => online,
+                            Filter::All => true,
+                        }
+                })
                 .collect();
             // The talk that goes on is open. It stays so when another one
             // gets newer mail: nothing folds while it is read.
@@ -347,16 +369,20 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                 let id = &mail.posts[newest[0].0].id;
                 opened.entry(id.clone()).or_insert(true);
             }
-            let people = rooms
+            let mut people = rooms
                 .get(at)
                 .map(|room| people(store, room, &mail, &known, &here))
                 .unwrap_or_default();
+            if filter == Filter::Online {
+                people.retain(|person| online.contains(&person.name));
+            }
             let scene = Scene {
                 store: short(&store.mail),
                 agents: known.len(),
                 posts: &mail.posts,
                 rooms: &rooms,
                 shown: &shown,
+                filter,
                 open: at,
                 people: &people,
                 opened: &opened,
@@ -422,8 +448,17 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                     scroll = 0;
                     None
                 }
-                KeyCode::Char('a') => {
-                    all = !all;
+                KeyCode::Char(key @ ('a' | 'o')) => {
+                    let other = if key == 'a' {
+                        Filter::All
+                    } else {
+                        Filter::Online
+                    };
+                    filter = if filter == other {
+                        Filter::Recent
+                    } else {
+                        other
+                    };
                     None
                 }
                 // All threads of the room; one of them is for the mouse.

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- `o` in `owl view` shows only what is online: the rooms where two of
+  the people have listened within the hour or are woken by the lanes,
+  and of their people only these.
+
 ## 0.6.0 (2026-12-22)
 - `owl view` lists the rooms where something goes on. One that had no
   mail for a day is counted, not listed, unless two of its people are
