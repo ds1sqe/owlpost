@@ -456,6 +456,13 @@ owl r-one inbox >/dev/null
 check "the log marks each copy of a broadcast" 'owl log --agent r-one | grep -q "s1 -> r-one (of r-\*) note ${b:0:8}"'
 check "a copy of a broadcast says whom it was for" 'owl r-two inbox --peek | grep -qE "^\[ s1 \]\[ [0-9]+s ago \]\[ ${b:0:8} \]\[ to r-\* \] note: "'
 check "status of a broadcast says who has read it" '[ "$(owl status "$b" | grep -c "s1 -> r-")" -eq 2 ] && owl status "$b" | grep -q "s1 -> r-one note: read" && owl status "$b" | grep -q "s1 -> r-two note: unread"'
+check "log --agent takes the pattern send does" '[ "$(owl log --agent "r-*" | grep -c " s1 -> r-.* (of r-\*) note ${b:0:8}")" -eq 2 ] && ! owl log --agent "r-*" | grep -q "t-one"'
+out=$(owl log --agent "zz-*" --task tk 2>"$T/err"); rc=$?
+check "a filter that no message fits is said, not left to look like no mail" '[ $rc -eq 0 ] && [ -z "$out" ] && grep -qF "(no message fits --agent zz-* --task tk)" "$T/err" && owl log --agent nosuch 2>&1 | grep -q "no message fits --agent nosuch" && [ -z "$(owl log --agent r-one 2>&1 >/dev/null)" ]'
+out=$(owl ls "r-*" 2>"$T/err" | cut -d" " -f1 | xargs)
+check "ls with a pattern lists whom send would write to" '[ "$out" = "r-one r-two" ] && grep -q "1 gone, not shown" "$T/err" && [ "$(owl ls -a "r-*" | wc -l)" -eq 3 ]'
+owl ls "zz-*" >/dev/null 2>"$T/err"; rc=$?
+check "ls with a name lists that agent, gone or not; with one of nobody it fails as send does" '[ "$(owl ls r-old | cut -d" " -f1)" = r-old ] && [ "$(owl ls r-one | wc -l)" -eq 1 ] && [ $rc -eq 2 ] && grep -qF "nobody here matches zz-*" "$T/err" && ! owl ls nosuch 2>/dev/null'
 r=$(owl r-two reply "${b:0:8}" -m "Rebased." --no-wake)
 check "a reply to a broadcast goes to its sender alone" 'headers "$M"/s1/new/*"$r" "To: s1@owl" "In-Reply-To: <$b@owl>" && [ -z "$(ls "$M"/r-one/new)" ]'
 n=$(owl s1 send all -m "Lunch." --no-wake) && got=$(grep -l "^Lunch\.$" "$M"/*/new/* | wc -l)
@@ -477,7 +484,7 @@ rid=$(owl s1 send postmaster -m "bug: reply went to the wrong agent" 2>"$T/err")
 check "anyone can write to the postmaster, who need not exist first" '[ ${#rid} -eq 36 ] && grep -q "kept for the maintainer" "$T/err" && owl ls 2>/dev/null | grep -q "^postmaster .*unread=1"'
 check "unread reports are not removed" '! owl rm postmaster 2>/dev/null && owl --as postmaster inbox | grep -q "bug: reply went to the wrong agent"'
 owl s1 send '*' -m "to everyone" --no-wake >/dev/null
-check "a broadcast is not a report: the postmaster gets none" '[ -z "$(owl postmaster inbox)" ] && owl help report | grep -q "owl send postmaster"'
+check "a broadcast is not a report: the postmaster gets none" '[ -z "$(owl postmaster inbox)" ] && ! owl ls "*" 2>/dev/null | grep -q "^postmaster " && owl ls postmaster | grep -q "^postmaster " && owl help report | grep -q "owl send postmaster"'
 
 # What a message says cannot pass for something else: its text is cleaned
 # when it is saved.

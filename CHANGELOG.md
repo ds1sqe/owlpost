@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+- `owl log --agent` and `owl ls` take a name pattern, quoted, as
+  `owl send` does. `owl ls 'reovim-*'` says whom a broadcast would
+  reach before it is sent; `owl ls <name>` lists one agent, gone or not.
+- `owl log` says on stderr when no message fits its filters: a misspelt
+  name no longer reads like an agent without mail.
+
 ## 0.4.0 (2026-12-22)
 - `owl view`: the mail as chat rooms in a terminal, for you to read
   along. A room for each repository and topic, the people in it and

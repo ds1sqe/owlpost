@@ -33,7 +33,7 @@ or `owl lane help <command>` explains one.
 | `owl send <to> [<kind>] -m <body>` | writes to one agent, or to many: `all`, `'reovim-*'` |
 | `owl reply <id> -m <body>` | answers a message; to whom, which kind and task follow from it |
 | `owl status [<id>]` | who you are and what needs fixing; with an id: who has read it |
-| `owl ls [-a]` | who is here |
+| `owl ls [<name or pattern>] [-a]` | who is here; whom `'reovim-*'` would reach |
 | `owl rm <name>` | forgets an agent and its mail for good |
 | `owl log [--task T] [--agent A] [--full] [-f]` | every message, all mailboxes |
 | `owl lane start [<name>] <worktree> <task> <brief> [--kind codex\|claude] [--trust]` | starts a worker lane and proves it can be woken |

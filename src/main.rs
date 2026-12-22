@@ -208,8 +208,8 @@ fn dispatch(cmd: &str, argv: &[String]) -> Result<u8> {
         }
         "ls" => {
             let a = parse(&[], &["-a"])?;
-            a.at_most(0)?;
-            list(&Ctx::new(&a).store, a.flag("-a"))
+            a.at_most(1)?;
+            list(&Ctx::new(&a).store, a.pos.first(), a.flag("-a"))
         }
         "rm" => {
             let a = parse(&[], &[])?;
@@ -514,10 +514,28 @@ fn glob(pattern: &str, name: &str) -> bool {
     rest.ends_with(last)
 }
 
-/// The mailboxes an address names: one agent's, or for a broadcast (`all`,
-/// or a pattern such as `reovim-*`) those of everyone here but me.
+/// `all`, or a pattern such as `reovim-*`: an address that is nobody's name.
+fn is_broadcast(to: &str) -> bool {
+    to == "all" || to.contains('*')
+}
+
+/// Whether an address names an agent. No broadcast is for the postmaster.
+fn names(to: &str, name: &str) -> bool {
+    if is_broadcast(to) {
+        name != POSTMASTER && (to == "all" || glob(to, name))
+    } else {
+        to == name
+    }
+}
+
+fn nobody(to: &str) -> Error {
+    Error::Usage(format!("nobody here matches {to} (see: owl ls)"))
+}
+
+/// The mailboxes an address names: one agent's, or for a broadcast those
+/// of everyone here but me.
 fn recipients(store: &Store, to: &str, me: &str) -> Result<Vec<String>> {
-    if to != "all" && !to.contains('*') {
+    if !is_broadcast(to) {
         if to == POSTMASTER {
             store.report_box(POSTMASTER)?;
         }
@@ -526,13 +544,10 @@ fn recipients(store: &Store, to: &str, me: &str) -> Result<Vec<String>> {
     let here: Vec<String> = store
         .agents()
         .into_iter()
-        .filter(|name| name != me && name != POSTMASTER)
-        .filter(|name| (to == "all" || glob(to, name)) && !gone(store, name))
+        .filter(|name| name != me && names(to, name) && !gone(store, name))
         .collect();
     if here.is_empty() {
-        return Err(Error::Usage(format!(
-            "nobody here matches {to} (see: owl ls)"
-        )));
+        return Err(nobody(to));
     }
     Ok(here)
 }
@@ -909,19 +924,24 @@ fn message_status(store: &Store, id: &str) -> Result<u8> {
 }
 
 /// One line each: `<utc> <from> -> <to> <kind> <id8> [<task>] <first body line>`.
+/// Filters that no message fits are said on stderr: a misspelt name would
+/// read like an agent without mail.
 fn log(store: &Store, a: &Args) -> Result<u8> {
     let (task, agent) = (a.value("--task"), a.value("--agent"));
     let mut shown = HashSet::new();
+    let mut none = task.is_some() || agent.is_some();
     loop {
         for path in store.all_paths() {
             if !shown.insert(path.clone()) {
                 continue;
             }
             let Some(m) = store.read(&path) else { continue };
-            if task.is_some_and(|t| m.task != t) || agent.is_some_and(|a| m.from != a && m.to != a)
+            if task.is_some_and(|t| m.task != t)
+                || agent.is_some_and(|a| !names(a, &m.from) && !names(a, &m.to))
             {
                 continue;
             }
+            none = false;
             if a.flag("--full") {
                 out!("==> {}", path.display());
                 out!("{}", whole(&m.raw));
@@ -953,6 +973,13 @@ fn log(store: &Store, a: &Args) -> Result<u8> {
                 m.short()
             );
         }
+        if none {
+            let said = [("--agent", agent), ("--task", task)]
+                .into_iter()
+                .filter_map(|(flag, value)| Some(format!(" {flag} {}", value?)));
+            eprintln!("(no message fits{})", said.collect::<String>());
+            none = false;
+        }
         if !a.flag("-f") {
             return Ok(0);
         }
@@ -962,14 +989,20 @@ fn log(store: &Store, a: &Args) -> Result<u8> {
 
 /// Who is here. A stopped or failed agent is gone, and so is one that
 /// listens for its own mail but has not for an hour and has none unread;
-/// `all` lists them too.
-fn list(store: &Store, all: bool) -> Result<u8> {
-    let mut left = 0;
+/// `all` lists them too. With an address, only whom `owl send` would write
+/// to: one agent by its name, gone or not, or those a broadcast is for.
+fn list(store: &Store, to: Option<&String>, all: bool) -> Result<u8> {
+    let (mut left, mut listed) = (0, 0);
     for name in store.agents() {
-        if gone(store, &name) && !all {
+        if to.is_some_and(|to| !names(to, &name)) {
+            continue;
+        }
+        let asked = to.is_some_and(|to| !is_broadcast(to));
+        if gone(store, &name) && !all && !asked {
             left += 1;
             continue;
         }
+        listed += 1;
         let r = store.record(&name);
         let get = |key: &str| {
             Some(store::kv(&r, key))
@@ -995,7 +1028,10 @@ fn list(store: &Store, all: bool) -> Result<u8> {
     if left > 0 {
         eprintln!("({left} gone, not shown: owl ls -a)");
     }
-    Ok(0)
+    match to {
+        Some(to) if listed == 0 => Err(nobody(to)),
+        _ => Ok(0),
+    }
 }
 
 /// Forget an agent: its record and its mailbox. One that still runs is
@@ -1024,8 +1060,8 @@ fn remove(store: &Store, name: &str) -> Result<()> {
 fn agent(store: &Store, a: &Args) -> Result<u8> {
     let verb = a.pos(0, "an agent command: ls, add, set, get or rm")?;
     if verb == "ls" {
-        a.at_most(1)?;
-        return list(store, a.flag("-a"));
+        a.at_most(2)?;
+        return list(store, a.pos.get(1), a.flag("-a"));
     }
     let name = a.pos(1, "<name>")?;
     store::check_name("agent", name)?;

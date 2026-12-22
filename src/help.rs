@@ -27,7 +27,7 @@ Mail
   wait               block until I have unread mail
   log                every message in every mailbox, oldest first
   status [<id>]      who am I and what needs fixing; with an id: who has read it
-  ls [-a]            who is here
+  ls [<name>] [-a]   who is here, or whom 'reovim-*' would reach
   rm <name>          forget an agent and its mail
 
 Repairs
@@ -228,8 +228,9 @@ the command succeeds, even when nobody could be woken: do not send it again,
                  characters. Quote it, or the shell expands it.
                    'reovim-*'   everyone here whose name fits
                    '*'          everyone here; `all` says the same unquoted
-                 Here means listed by `owl ls`; you are left out. A broadcast is
-                 one message with one id and a copy in each mailbox, and
+                 Here means listed by `owl ls`, and `owl ls 'reovim-*'` says
+                 whom a pattern fits; you are left out. A broadcast is one
+                 message with one id and a copy in each mailbox, and
                  `owl status <id>` shows who has read it.
   <kind>         hello hello-ack question answer fix rebase stop ack done blocked note
                  (default note). answer, ack and hello-ack need --re.
@@ -354,21 +355,24 @@ One line per message:
   <utc> <from> -> <to> <kind> <id8> [<task>] <first line of the body>
 
   --task <t>    only that task
-  --agent <a>   only messages from or to <a>
+  --agent <a>   only messages from or to <a>: a name, or a pattern as in
+                `owl send`, quoted
   --full        the whole file of each message below `==> <the file>`,
                 its lines as `owl inbox --full` prints them
   -f            keep going and print new messages as they arrive
 
-This is the mail. What add-ons report (wake-ups and the like) is in
-log/owl.log in the state folder (`owl help files`).
+When no message fits, stderr says so. This is the mail. What add-ons report
+(wake-ups and the like) is in log/owl.log in the state folder (`owl help
+files`).
 
 Examples:
   owl log --agent bob
+  owl log --agent 'reovim-*'
   owl log --task auth --full > records/auth-messages.md",
     },
     Command {
         name: "ls",
-        usage: "owl ls [-a]",
+        usage: "owl ls [<name or pattern>] [-a]",
         detail: "\
 One line per agent: its kind, state, lead, task and unread mail, and when it
 last listened (seen=45s, seen=never). Kind, state, lead and task are record
@@ -379,7 +383,10 @@ and one that only its own listening reaches, when it has not listened for an
 hour. A broadcast reaches exactly the agents listed, except the report box,
 postmaster, which is listed once it holds a report and gets no broadcast.
 
-  -a   list those too
+  <name or pattern>   only whom `owl send` to it would write to, you included:
+                      one agent, gone or not, or everyone here whose name fits
+                      'reovim-*'. When that is nobody, the exit code is 2.
+  -a                  list those that are gone too
 
 Nothing is deleted when an agent goes: its mail stays for `owl log`.
 `owl rm <name>` forgets an agent and its mail for good.",
@@ -398,7 +405,7 @@ ended) needs no rm: `owl ls` leaves it out by itself, and its mail stays for
     },
     Command {
         name: "agent",
-        usage: "owl agent ls [-a]\n       owl agent add <name> [key=value ...]\n       owl agent set <name> key=value ...\n       owl agent get <name> <key>\n       owl agent rm <name>",
+        usage: "owl agent ls [<name or pattern>] [-a]\n       owl agent add <name> [key=value ...]\n       owl agent set <name> key=value ...\n       owl agent get <name> <key>\n       owl agent rm <name>",
         detail: "\
 The record of each agent is a list of `key: value` lines. owl itself keeps
 owner, cwd, pane, tmux, wait and state there, and reads two more:
