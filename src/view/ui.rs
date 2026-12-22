@@ -22,6 +22,21 @@ const INDENT: usize = 6;
 /// What an answer is indented by, below what it answers.
 const STEP: usize = 3;
 
+/// A border between two panes, by the size it changes when it moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    /// The width of the rooms and the people.
+    Side,
+    /// The height of the people, under the rooms.
+    People,
+    /// The height of the latest mail, under the open room.
+    Latest,
+}
+
+/// The size at each `Edge` as the reader chose it; `None` is what the
+/// terminal's own size gives.
+pub type Sizes = [Option<u16>; 3];
+
 /// One of the open room's people, as the store knows it now.
 pub struct Person {
     pub name: String,
@@ -55,6 +70,7 @@ pub struct Scene<'a> {
     /// The row of the room that is to be the first in sight, whatever
     /// `scroll` says: what was clicked stays where it is.
     pub top: Option<usize>,
+    pub sizes: Sizes,
     /// Seconds since the epoch.
     pub now: u64,
     /// What local time is ahead of UTC, in seconds.
@@ -79,6 +95,11 @@ pub struct Drawn {
     /// Where the open room is, and for each of its rows that folds a
     /// thread the first post of that.
     threads: (Rect, Vec<Option<usize>>),
+    /// The size at each `Edge`.
+    pub sizes: [u16; 3],
+    /// The panes with their borders: the rooms, the people, the open room
+    /// and the latest mail.
+    panes: [Rect; 4],
 }
 
 /// What the row at a place on the screen stands for in a list.
@@ -100,6 +121,28 @@ impl Drawn {
     /// first post in the list of all posts.
     pub fn thread_at(&self, column: u16, row: u16) -> Option<usize> {
         hit(&self.threads, column, row)
+    }
+
+    /// The border at a place on the screen. Each is two cells thick: one
+    /// of either pane.
+    pub fn edge_at(&self, column: u16, row: u16) -> Option<Edge> {
+        let [rooms, people, open, latest] = self.panes;
+        let at = Position::new(column, row);
+        let between = |upper: Rect, lower: Rect| {
+            (upper.contains(at) && row + 1 == lower.y) || (lower.contains(at) && row == lower.y)
+        };
+        let sides = [rooms, people, open, latest];
+        if !sides.iter().any(|pane| pane.contains(at)) {
+            None
+        } else if column + 1 == open.x || column == open.x {
+            Some(Edge::Side)
+        } else if between(rooms, people) {
+            Some(Edge::People)
+        } else if between(open, latest) {
+            Some(Edge::Latest)
+        } else {
+            None
+        }
     }
 
     /// Whether a place on the screen is in the list of rooms.
@@ -666,6 +709,15 @@ fn open_rows(scene: &Scene, room: &Room, width: usize) -> (Vec<Row<'static>>, Ve
     (rows, folds)
 }
 
+/// The size of a pane out of the `whole` it shares with another: the one
+/// chosen, as far as both keep the `least` a pane needs, or the usual one.
+fn size(chosen: Option<u16>, usual: u16, least: u16, whole: u16) -> u16 {
+    match chosen {
+        Some(size) => size.max(least).min(whole.saturating_sub(least)),
+        None => usual.min(whole),
+    }
+}
+
 pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
     let [header, body, keys] = Layout::vertical([
         Constraint::Length(1),
@@ -680,19 +732,24 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
     // No wider than the 80 columns a terminal starts with.
     frame.render_widget(
         Paragraph::new(
-            "q quit  ↑↓/click room  tab repo  PgUp/PgDn/wheel scroll  f/click ▸ replies",
+            "q quit  ↑↓/click room  tab repo  PgUp/Dn scroll  f replies  <>-+[]/drag size",
         )
         .style(dim()),
         keys,
     );
-    let side = (body.width / 3).clamp(28, 40).min(body.width);
+    let [side, people, latest] = scene.sizes;
+    let side = size(side, (body.width / 3).clamp(28, 40), 20, body.width);
+    let usual = (scene.people.len() as u16 + 3).min(body.height / 2);
+    let people = size(people, usual, 3, body.height);
+    let usual = (u32::from(body.height) * 28 / 100) as u16;
+    let latest = size(latest, usual, 3, body.height);
+    let sizes = [side, people, latest];
     let [left, right] =
         Layout::horizontal([Constraint::Length(side), Constraint::Min(0)]).areas(body);
-    let people = (scene.people.len() as u16 + 3).min(left.height / 2);
     let [rooms, people] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(people)]).areas(left);
     let [open, latest] =
-        Layout::vertical([Constraint::Percentage(72), Constraint::Percentage(28)]).areas(right);
+        Layout::vertical([Constraint::Min(0), Constraint::Length(latest)]).areas(right);
 
     // A quiet frame: what is said stands out, not the box around it.
     let pane = |frame: &mut Frame, area: Rect, title: String, rows: Vec<Row<'static>>| {
@@ -716,6 +773,8 @@ pub fn draw(frame: &mut Frame, scene: &Scene) -> Drawn {
             space,
             stands_for.into_iter().skip(top).take(height).collect(),
         ),
+        sizes,
+        panes: [rooms, people, open, latest],
         ..Drawn::default()
     };
     pane(frame, rooms, format!(" Rooms {} ", scene.rooms.len()), rows);
@@ -981,6 +1040,7 @@ mod tests {
             opened: Box::leak(Box::new(all_open(posts))),
             scroll: 0,
             top: None,
+            sizes: Sizes::default(),
             now: 1_797_840_000 + 2500,
             zone: 9 * 3600,
         }
@@ -1265,7 +1325,7 @@ mod tests {
         for part in [
             // The header keeps its clock and the keys their last word.
             "live 17:41:40",
-            "f/click ▸ replies",
+            "<>-+[]/drag size",
             // A post keeps its kind and its mark; the names lose their start.
             "17:40 …iew-auth-login → …at-view-master  blocked ✓│",
             "└─ 17:41 …at-view-master → …view-auth-login  fix ●│",
@@ -1344,6 +1404,52 @@ mod tests {
         assert_eq!(wrap("⚠️⚠️ ab", 5), ["⚠️⚠️", "ab"]);
         // A control character is not drawn, so it takes no cell.
         assert_eq!(fit("a\u{1b}b", 4), "ab  ");
+    }
+
+    #[test]
+    fn the_borders_between_the_panes_move() {
+        let (posts, places, people) = talk();
+        let rooms = rooms::rooms(&posts, &places);
+        let mut scene = scene(&posts, &rooms, &people, 0);
+        let drawn = paint(&scene, 120, 42).1;
+        assert_eq!(drawn.sizes, [40, 5, 11]);
+        // Both cells of a border take hold of it, wherever along it. The
+        // body is from row 1 to row 40.
+        for (column, row, edge) in [
+            (39, 10, Some(Edge::Side)),
+            (40, 38, Some(Edge::Side)),
+            (41, 10, None),
+            (10, 35, Some(Edge::People)),
+            (10, 36, Some(Edge::People)),
+            (10, 34, None),
+            (80, 29, Some(Edge::Latest)),
+            (80, 30, Some(Edge::Latest)),
+            (80, 31, None),
+            // The header and the keys are no pane.
+            (40, 0, None),
+            (40, 41, None),
+        ] {
+            assert_eq!(drawn.edge_at(column, row), edge, "{column}, {row}");
+        }
+        // Each size is as chosen, and the pane beside it has the rest.
+        scene.sizes = [Some(60), Some(12), Some(20)];
+        let (buffer, drawn) = paint(&scene, 120, 42);
+        assert_eq!(drawn.sizes, [60, 12, 20]);
+        let screen = text(&buffer);
+        assert!(screen[1].chars().nth(60) == Some('┌'), "{screen:#?}");
+        assert!(screen[29].starts_with("┌ People "), "{screen:#?}");
+        assert!(screen[21].contains("┌ Latest "), "{screen:#?}");
+        // No pane is pushed out, and none is where there is room for one.
+        scene.sizes = [Some(u16::MAX); 3];
+        assert_eq!(paint(&scene, 120, 42).1.sizes, [100, 37, 37]);
+        scene.sizes = [Some(0); 3];
+        assert_eq!(paint(&scene, 120, 42).1.sizes, [20, 3, 3]);
+        for sizes in [[Some(0); 3], [Some(u16::MAX); 3], [None; 3]] {
+            scene.sizes = sizes;
+            for (width, height) in [(1, 1), (3, 4), (10, 3), (30, 8), (45, 60)] {
+                paint(&scene, width, height);
+            }
+        }
     }
 
     /// The color of a cell as a browser names it.
@@ -1548,8 +1654,14 @@ mod tests {
                     }
                 })
                 .collect();
+            // The handshakes are folded once the lanes are at work.
+            let opened = posts
+                .iter()
+                .map(|post| (post.id.clone(), post.kind != "hello" || posts.len() < 5))
+                .collect();
             let scene = Scene {
                 now,
+                opened: &opened,
                 ..scene(&posts, &rooms, &people, open)
             };
             let (buffer, _) = paint(&scene, 118, 46);

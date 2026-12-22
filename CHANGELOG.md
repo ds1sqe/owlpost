@@ -11,6 +11,8 @@
 - `owl view` shows answers as a tree below what they answer, folded into
   one row except in the talk that goes on. A click on the row unfolds
   them, `f` those of the whole room.
+- The panes of `owl view` change size: drag the border between two, or
+  press `<` `>`, `-` `+`, `[` `]`; `0` puts them back.
 
 ## 0.4.0 (2026-12-22)
 - `owl view`: the mail as chat rooms in a terminal, for you to read

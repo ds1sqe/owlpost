@@ -570,6 +570,14 @@ check "and is marked read when its recipient reads it" 'screen | grep -q "atlas-
 before=$(snap)
 press 5 5; shows "▸ general"
 check "a click on a room opens it" 'screen | grep -q "^ owlpost   atlas # general " && screen | grep -q "▸ general" && screen | grep -q "│  login "'
+# The left column is 40 wide in a terminal of 120: its border is at 40 and
+# 41. The pane of the rooms says how wide it is by its upper border.
+wide() { screen | sed -n '2s/┐.*//p' | grep -o "─" | wc -l | tr -d " "; }
+w0=$(wide)
+tmux send-keys -t "=$vs:" -l $'\033[<0;41;9M'; tmux send-keys -t "=$vs:" -l $'\033[<32;50;9M'; tmux send-keys -t "=$vs:" -l $'\033[<32;61;12M'; tmux send-keys -t "=$vs:" -l $'\033[<0;61;12m'; sleep 0.5; w1=$(wide)
+tmux send-keys -t "=$vs:" "<"; sleep 0.5; w2=$(wide)
+tmux send-keys -t "=$vs:" 0; sleep 0.5; w3=$(wide)
+check "a border is dragged, or moved by a key, and 0 puts it back" '[ "$w0" -gt 0 ] && [ "$w1" -eq $((w0 + 20)) ] && [ "$w2" -eq $((w1 - 2)) ] && [ "$w3" -eq "$w0" ]'
 tmux send-keys -t "=$vs:" -l $'\033[<64;60;8M'; tmux send-keys -t "=$vs:" PageUp; sleep 2.5
 check "the viewer changes nothing in the store: not when it opens, not for a key, a click or the wheel" '[ "$opened" = "$first" ] && [ "$(snap)" = "$before" ]'
 tmux send-keys -t "=$vs:" q

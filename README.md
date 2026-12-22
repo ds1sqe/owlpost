@@ -164,10 +164,11 @@ terminal as chat rooms and keeps them up to date:
 
 ![The room of a task: its posts, the people in it, and the newest mail of all rooms](docs/view.png)
 
-A click on a room opens it, and the wheel scrolls; the keys do the same
-(`owl help view`). It only reads: no message is marked read and nobody is
-woken. A viewer needs a library to draw with, so it is a cargo feature
-(`view`, on by default) like the lanes.
+A click on a room opens it, the wheel scrolls, and a border between two
+panes can be dragged; there are keys for all of it (`owl help view`). It
+only reads: no message is marked read and nobody is woken. A viewer needs
+a library to draw with, so it is a cargo feature (`view`, on by default)
+like the lanes.
 
 ## Lanes: a lead and its workers
 An add-on (the `lane` cargo feature, on by default). On top of the

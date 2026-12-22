@@ -30,7 +30,7 @@ use crate::help::{Command, page};
 use crate::store::{self, Store};
 use crate::{out, util};
 use rooms::{Agent, Mail, Places, Room};
-use ui::{Drawn, Person, Scene};
+use ui::{Drawn, Edge, Person, Scene, Sizes};
 
 /// What the mail's front page says about the viewer.
 pub const ABOUT: &str = "\
@@ -64,15 +64,19 @@ It only reads. Nothing is marked read, and no agent is woken.
   ↑ ↓ (k j)          the room above, below
   tab, shift-tab     the next repository, the one before
   PgUp PgDn          scroll the open room
-  Home End           its first post, its latest
+  Home End           its start, its end
   f                  unfold all its answers, or fold them
+  < >                the left column narrower, wider
+  - +                the open room lower, higher
+  [ ]                the list of rooms lower, higher
+  0                  the panes as they were at first
   q, esc             quit
 
 The mouse does the same: a click on a room opens it, and so does a click on
 a line of the latest mail; one on a ▸ row unfolds the answers of that post
 alone, one on ▾ folds them; the wheel scrolls the open room, or over the
-list goes from room to room. While owl view runs, the terminal selects text
-with shift held down.
+list goes from room to room. A border between two panes can be dragged.
+While owl view runs, the terminal selects text with shift held down.
 
 An agent's repository is the one its folder is in; when that says nothing,
 its lead's, or the one the agents below it are in. A message is in the
@@ -257,6 +261,10 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
     // post, and the row of the room to keep in its place when one was.
     let mut opened: HashMap<String, bool> = HashMap::new();
     let mut top: Option<usize> = None;
+    // The sizes of the panes, and the border the mouse holds: where it
+    // took it, and the size there was.
+    let mut sizes = Sizes::default();
+    let mut held: Option<(Edge, (u16, u16), u16)> = None;
     // Whether the screen is behind what there is to show. It is painted
     // only then: a frame costs as much as the open room is long.
     let mut stale = true;
@@ -317,6 +325,7 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                 opened: &opened,
                 scroll,
                 top: top.take(),
+                sizes,
                 now: util::now(),
                 zone,
             };
@@ -343,6 +352,11 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
             at.saturating_sub(1),
             (at + 1).min(rooms.len().saturating_sub(1)),
         );
+        let mut resize = |edge: Edge, from: u16, by: i16| {
+            sizes[edge as usize] = Some(from.saturating_add_signed(by));
+            None
+        };
+        let mut push = |edge: Edge, by: i16| resize(edge, drawn.sizes[edge as usize], by);
         let to = match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
@@ -383,12 +397,37 @@ fn watch(terminal: &mut DefaultTerminal, store: &Store, ended: &AtomicBool) -> R
                     opened.extend(ids.into_iter().map(|id| (id.clone(), open)));
                     None
                 }
+                KeyCode::Char('<') => push(Edge::Side, -2),
+                KeyCode::Char('>') => push(Edge::Side, 2),
+                KeyCode::Char('-') => push(Edge::Latest, 1),
+                // `+` without its shift.
+                KeyCode::Char('+' | '=') => push(Edge::Latest, -1),
+                KeyCode::Char('[') => push(Edge::People, 1),
+                KeyCode::Char(']') => push(Edge::People, -1),
+                KeyCode::Char('0') => {
+                    sizes = Sizes::default();
+                    None
+                }
                 _ => continue,
             },
             Event::Mouse(mouse) => {
                 let over_rooms = drawn.in_rooms(mouse.column, mouse.row);
                 match mouse.kind {
+                    MouseEventKind::Drag(MouseButton::Left) => {
+                        let Some((edge, at, size)) = held else {
+                            continue;
+                        };
+                        let by = match edge {
+                            Edge::Side => i32::from(mouse.column) - i32::from(at.0),
+                            Edge::People | Edge::Latest => i32::from(at.1) - i32::from(mouse.row),
+                        };
+                        resize(edge, size, by as i16)
+                    }
                     MouseEventKind::Down(MouseButton::Left) => {
+                        held = drawn.edge_at(mouse.column, mouse.row).map(|edge| {
+                            let size = drawn.sizes[edge as usize];
+                            (edge, (mouse.column, mouse.row), size)
+                        });
                         if let Some(first) = drawn.thread_at(mouse.column, mouse.row) {
                             let open = opened.entry(mail.posts[first].id.clone()).or_default();
                             *open = !*open;
