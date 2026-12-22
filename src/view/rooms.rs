@@ -181,45 +181,52 @@ impl Places {
             .filter_map(|a| Some((a.name.clone(), a.own.clone()?)))
             .collect();
         follow(agents, &mut sure);
-        // Each agent that is placed counts for everyone above it that is
-        // not: for its lead, its lead's lead and so on.
         let lead_of: HashMap<&str, &str> = agents
             .iter()
             .map(|a| (a.name.as_str(), a.lead.as_str()))
             .collect();
-        let mut below: HashMap<&str, BTreeMap<&str, usize>> = HashMap::new();
-        for agent in agents {
-            let Some(repo) = sure.get(&agent.name) else {
-                continue;
-            };
-            // Leads may go in a circle: nobody is counted for twice.
-            let mut seen = vec![agent.name.as_str()];
-            let mut above = agent.lead.as_str();
-            while let Some(next) = lead_of.get(above).filter(|_| !seen.contains(&above)) {
-                if !sure.contains_key(above) {
-                    *below.entry(above).or_default().entry(repo).or_default() += 1;
+        // Each agent that is placed counts for everyone above it that is
+        // not: for its lead, its lead's lead and so on. One with a single
+        // repository below it is placed by that, and so are those who
+        // follow it; they count in turn. What is left then is a guess.
+        let guessed = loop {
+            let mut below: HashMap<&str, BTreeMap<&str, usize>> = HashMap::new();
+            for agent in agents {
+                let Some(repo) = sure.get(&agent.name) else {
+                    continue;
+                };
+                // Leads may go in a circle: the count ends where it began.
+                let mut seen = vec![agent.name.as_str()];
+                let mut above = agent.lead.as_str();
+                while let Some(next) = lead_of.get(above).filter(|_| !seen.contains(&above)) {
+                    if !sure.contains_key(above) {
+                        *below.entry(above).or_default().entry(repo).or_default() += 1;
+                    }
+                    seen.push(above);
+                    above = next;
                 }
-                seen.push(above);
-                above = next;
             }
-        }
-        let (mut agreed, mut guessed) = (Vec::new(), Vec::new());
-        for (name, repos) in below {
-            // The first name wins a tie, so the answer does not change
-            // from one look to the next.
-            let most = repos.values().copied().max();
-            let Some((repo, _)) = repos.iter().find(|(_, count)| Some(**count) == most) else {
-                continue;
-            };
-            let place = (name.to_string(), repo.to_string());
-            if repos.len() == 1 {
-                agreed.push(place);
-            } else {
-                guessed.push(place);
+            let (mut agreed, mut guessed) = (Vec::new(), Vec::new());
+            for (name, repos) in below {
+                // The first name wins a tie, so the answer does not change
+                // from one look to the next.
+                let most = repos.values().copied().max();
+                let Some((repo, _)) = repos.iter().find(|(_, count)| Some(**count) == most) else {
+                    continue;
+                };
+                let place = (name.to_string(), repo.to_string());
+                if repos.len() == 1 {
+                    agreed.push(place);
+                } else {
+                    guessed.push(place);
+                }
             }
-        }
-        sure.extend(agreed);
-        follow(agents, &mut sure);
+            if agreed.is_empty() {
+                break guessed;
+            }
+            sure.extend(agreed);
+            follow(agents, &mut sure);
+        };
         let mut any = sure.clone();
         any.extend(guessed);
         follow(agents, &mut any);
@@ -229,16 +236,23 @@ impl Places {
     /// The repository a post belongs to: its sender's, or that of whom it
     /// was sent to. Who is surely in one comes first, so what a human's
     /// own agent writes to a lead is in that lead's repository, and so is
-    /// the answer, whatever else the human leads. Empty when nobody of
-    /// the post has one.
+    /// the answer, whatever else the human leads. Where each of them is
+    /// placed by a guess at most, the first by name says where: a talk is
+    /// in one room, whoever of the two writes. Empty when nobody of the
+    /// post has a repository.
     fn of_post(&self, post: &Post) -> &str {
         let ends = || {
             let to = post.copies.iter().map(|(mailbox, _)| mailbox);
             std::iter::once(&post.from).chain(to)
         };
+        let guessed = || {
+            let mut names: Vec<&String> = ends().collect();
+            names.sort();
+            names.into_iter().find_map(|name| self.any.get(name))
+        };
         ends()
             .find_map(|name| self.sure.get(name))
-            .or_else(|| ends().find_map(|name| self.any.get(name)))
+            .or_else(guessed)
             .map_or("", String::as_str)
     }
 }
@@ -365,25 +379,32 @@ pub mod tests {
             agent("sub", "gone", None),
             agent("user", "", None),
             // A lead outside the one repository all its workers are in,
-            // and a worker of its whose worktree is gone.
+            // and workers of its whose worktrees are gone.
             agent("solo", "user", None),
             agent("s1", "solo", Some("atlas")),
             agent("s2", "solo", None),
+            agent("s3", "solo", None),
             // One whose lead has a folder is where the lead is.
             agent("w4", "w1", None),
         ]);
         let sure = |name: &str| placed.sure.get(name).map(String::as_str);
         let any = |name: &str| placed.any.get(name).map(String::as_str);
         assert_eq!(
-            ["w1", "w3", "w4", "solo", "s1", "s2"].map(sure),
-            ["reovim", "fipe", "reovim", "atlas", "atlas", "atlas"].map(Some)
+            ["w1", "w3", "w4", "solo", "s1", "s2", "s3"].map(sure),
+            [
+                "reovim", "fipe", "reovim", "atlas", "atlas", "atlas", "atlas"
+            ]
+            .map(Some)
         );
         // Where the agents below are in several repositories, most of them
         // say where: a guess, and so is the place of those who follow it.
-        // Nothing else places the human's agent.
-        for name in ["lead", "gone", "sub", "user"] {
+        for name in ["lead", "gone", "sub"] {
             assert_eq!((sure(name), any(name)), (None, Some("reovim")), "{name}");
         }
+        // Nothing else places the human's agent. Everyone below it counts,
+        // those placed by their lead as well: four in atlas, three in
+        // reovim, though only one folder is in atlas.
+        assert_eq!((sure("user"), any("user")), (None, Some("atlas")));
         // Nobody below, nobody above, or only each other.
         let nowhere = Places::of(&[
             agent("alone", "", None),
@@ -392,7 +413,7 @@ pub mod tests {
             agent("b", "a", None),
         ]);
         assert!(nowhere.any.is_empty());
-        // A circle of leads above a placed agent ends, and counts it once.
+        // A circle of leads above a placed agent ends.
         let circle = Places::of(&[
             agent("a", "b", None),
             agent("b", "a", None),
@@ -485,6 +506,33 @@ pub mod tests {
                 ("beta # port".to_string(), 2)
             ]
         );
+    }
+
+    #[test]
+    fn a_talk_stays_in_one_room_when_both_sides_are_guesses() {
+        // Both have agents of two repositories below them: by those, ops
+        // would be in alpha and the human in beta.
+        let places = Places::of(&[
+            agent("user", "", None),
+            agent("ops", "user", None),
+            agent("ops-a", "ops", Some("alpha")),
+            agent("ops-b", "ops", Some("beta")),
+            agent("b-lead", "user", Some("beta")),
+        ]);
+        assert_eq!(
+            ["ops", "user"].map(|name| places.any[name].as_str()),
+            ["alpha", "beta"]
+        );
+        assert!(!places.sure.contains_key("ops") && !places.sure.contains_key("user"));
+        let posts = vec![
+            post(10, "user", "ops", "t", true),
+            post(20, "ops", "user", "t", false),
+        ];
+        let shown: Vec<(String, usize)> = rooms(&posts, &places)
+            .iter()
+            .map(|r| (format!("{} # {}", r.repo, r.title()), r.posts.len()))
+            .collect();
+        assert_eq!(shown, [("alpha # t".to_string(), 2)]);
     }
 
     #[test]

@@ -706,11 +706,15 @@ fn inbox(ctx: &Ctx, a: &Args) -> Result<u8> {
 
 /// A message's file as `--full` prints it, below its `==>` line. A line of
 /// the file that starts like one gets a `>` before it, as mbox does with
-/// `From `, so a line that starts with `==> ` is always owl's own.
+/// `From `, so a line that starts with `==>` is always owl's own. What
+/// may come before it unseen does not hide such a start: blanks, signs
+/// that are not drawn, any character that is not plain ASCII.
+// ponytail: signs that only look like `==>` (full-width ones) pass. A
+// table of look-alikes when someone tries that.
 fn whole(raw: &str) -> String {
     let quote = |line: &str| {
-        let mark = line.trim_start_matches('>').starts_with("==> ");
-        format!("{}{line}", if mark { ">" } else { "" })
+        let start = line.trim_start_matches(|c: char| c == '>' || !c.is_ascii_graphic());
+        format!("{}{line}", if start.starts_with("==>") { ">" } else { "" })
     };
     let lines: Vec<String> = raw.trim_end_matches('\n').split('\n').map(quote).collect();
     lines.join("\n")

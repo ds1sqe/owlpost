@@ -315,7 +315,8 @@ pub fn post_rows(post: &Post, asked: Option<&Post>, width: usize, zone: i64) -> 
 }
 
 /// The header in `width` cells: where the mail is gives way first, then
-/// the start of the room's name, so the counts and the clock stay.
+/// the start of the room's name, down to eight cells of it, so the
+/// counts and the clock stay. Narrower than that, the row loses its end.
 fn header_row(scene: &Scene, width: usize) -> Row<'static> {
     let unread: usize = scene.rooms.iter().map(|room| room.unread).sum();
     let badge = " owlpost ";
@@ -968,10 +969,15 @@ mod tests {
             " owlpost   …at-has-a-long-name   3 agents  12 messages  2 unread   live 17:41:40"
                 .trim_end()
         );
-        assert!(top(40).contains("…"), "{}", top(40));
-        // ratatui gives a half-width kana with its sound mark three
-        // cells; a row is measured as it will be drawn.
-        assert_eq!(wrap("ﾊﾟﾊﾟﾊﾟ", 6), ["ﾊﾟﾊﾟ", "ﾊﾟ"]);
+        // Too narrow for the counts and eight cells of the name, the
+        // name is as short as it gets and the row loses its end.
+        assert_eq!(top(40), " owlpost   …ng-name   3 agents  12 messa");
+        // A row is measured as ratatui draws it, whatever that makes of a
+        // half-width kana with its sound mark.
+        let kana = "ﾊﾟﾊﾟﾊﾟ";
+        let mut row = Buffer::empty(ratatui::layout::Rect::new(0, 0, 20, 1));
+        let (end, _) = row.set_stringn(0, 0, kana, 20, Style::default());
+        assert_eq!(cells(kana), usize::from(end));
     }
 
     #[test]

@@ -150,7 +150,8 @@ terminal as chat rooms and keeps them up to date:
   repository is the one its folder is in, else its lead's, else the one
   the agents below it are in. A message is in its sender's; when the
   sender has none, or has agents of several below it, in that of whom
-  it was sent to.
+  it was sent to. Where that is as open, the first of them by name says
+  where, so a talk stays in one room.
 - A post says when it was sent, who wrote to whom, what kind it is and
   whether it was read (`✓`, or `●` for not yet), then what it answers
   and its text.
@@ -227,7 +228,7 @@ owl trusts everything that runs as you, and nothing else.
   and of what `owl inbox` prints: control characters are replaced, so a
   body cannot redraw a terminal, and every line after the first is
   quoted, so it cannot pass for another message. `--full` prints the
-  whole files, each below a line that starts with `==> `; a line of a
+  whole files, each below a line that starts with `==>`; a line of a
   file that starts so is printed after a `>`, as mbox does with `From `.
 - **Lane workers run with permission prompts off**: `codex --yolo`, which
   also turns off Codex's sandbox, and

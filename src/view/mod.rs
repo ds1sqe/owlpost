@@ -21,7 +21,7 @@ use ratatui::crossterm::event::{
     MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
 
 use crate::cli::{Args, Ctx, repo_of};
@@ -69,8 +69,9 @@ with shift held down.
 An agent's repository is the one its folder is in; when that says nothing,
 its lead's, or the one the agents below it are in. A message is in the
 repository of its sender. When the sender has none, or has agents of several
-below it, the message is in that of whom it was sent to. A time is when the
-message arrived, on the local clock as it stood when owl view started.
+below it, the message is in that of whom it was sent to; where that is as
+open, the first of them by name says where. A time is when the message
+arrived, on the local clock as it stood when owl view started.
 
 Example:
   owl view",
@@ -109,9 +110,11 @@ fn command(argv: &[String]) -> Result<()> {
     }
     // Told to end, it leaves the terminal as it found it. Told again
     // before it has, it ends at once: it may be stuck on a folder or a
-    // terminal that does not answer.
+    // terminal that does not answer. A hangup is not caught and ends it
+    // as it ends any program: the terminal is gone, there is nothing to
+    // put back, and waiting for a key from it would never return.
     let ended = Arc::new(AtomicBool::new(false));
-    for signal in [SIGTERM, SIGINT, SIGHUP] {
+    for signal in [SIGTERM, SIGINT] {
         let _ = flag::register_conditional_shutdown(signal, 1, Arc::clone(&ended));
         let _ = flag::register(signal, Arc::clone(&ended));
     }

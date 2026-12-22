@@ -21,7 +21,7 @@ path = "src/main.rs"
 # Only the lanes need it: the Codex server speaks JSON-RPC.
 serde_json = { version = "1", optional = true }
 # Only the viewer needs these: it draws in a terminal.
-ratatui = { version = "0.30", optional = true, default-features = false, features = ["crossterm"] }
+ratatui = { version = "0.30.2", optional = true, default-features = false, features = ["crossterm"] }
 # Both come with ratatui already: text is cut where it would cut it, and
 # a signal to end is heard.
 unicode-segmentation = { version = "1", optional = true }
