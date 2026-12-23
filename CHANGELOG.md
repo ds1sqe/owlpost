@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.1 (unreleased)
+## 0.8.1 (2026-12-23)
 - Online in `owl view` is who has listened within the hour or is reached
   by a wake-up: no longer `postmaster` or an agent the watchdog found
   unreachable, silent for days, nor anybody of a remote that has not

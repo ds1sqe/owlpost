@@ -1,6 +1,6 @@
 [package]
 name = "owlpost"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 # File::lock, which keeps two writers of one record apart.
 rust-version = "1.89"
